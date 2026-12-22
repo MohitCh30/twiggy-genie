@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.sqlite3*
+*.log
+.local/
+eval-results*.json
+1797832421911-twiggy_genie_v1*
