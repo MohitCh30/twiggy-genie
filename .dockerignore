@@ -1,0 +1,6 @@
+*
+!twiggy/
+!twiggy/**
+!requirements.lock
+!Dockerfile
+twiggy/**/__pycache__/

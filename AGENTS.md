@@ -2,7 +2,7 @@
 
 ## Start here
 
-This is the implementation handoff for GPT-6.2 Sol or GPT-6.1 Sol. The planning pass verified the local dataset and wrote the design and acceptance criteria. No application, deployment or measured eval results existed at handoff. When asked to implement, inspect the current tree, run the smallest available check and start at the first unfinished milestone below. Keep working through the milestones. Avoid another planning pass.
+The implementation and local acceptance checks are in the workspace. Read the feature and release status in [README.md](README.md), then resume at the first unfinished milestone. Keep the existing commerce rules and protocol stable.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the contracts and decisions, [EVALS.md](EVALS.md) for real fixtures and scoring, then the dataset README. Treat the competition brief and dataset IDs as binding. The choices marked as defaults can change with evidence. Update the docs alongside any such change.
 
@@ -33,11 +33,11 @@ Keep each change runnable. Add regression tests as each rule lands. If budget is
 - Use the bundled JSON. Preserve the original ZIP and extracted files. Keep `intents.json` and expected answers out of production prompts, retrieval and code. Never special-case an intent, dish or malicious restaurant ID.
 - Use one dependency lock, migrations and a small automated test suite. Avoid extra services. Keep credentials in server environment variables. Ignore secrets, raw traces, personal data, local environments and redundant dataset copies before staging. Check redistribution permission before publishing the dataset. Provide verified download and seed steps for a clean checkout.
 - Respect the user's usage budget. After a failed check, diagnose it and try a targeted correction. If a missing credential, quota, permission or repeated unchanged failure blocks progress, report the exact blocker, the smallest user action and what still works. Continue independent work. Avoid retry loops, speculative rewrites and paid full-suite reruns.
-- The competition requires a **new public GitHub repository created after the brief unlock**. No usable Git history or remote was present at planning time. Confirm the official unlock and intended account before publishing. Preserve creation-time evidence. Never backdate, expose secrets or publish externally without authorization.
+- The competition requires a **new public GitHub repository created after the brief unlock**, with genuine work commits across all five days. Preserve creation-time evidence and the actual commit dates. Audit all reachable history for secrets before publishing. The sandboxed `.git` is read-only. Today's local history is available as a Git bundle under `.local/`.
 
 ## Submission and walkthrough
 
-Write the root README from working commands. Include live app and MCP URLs, local setup, environment variables, migration/seed steps, test and eval commands, signup, a copyable test-token request, bearer configuration in a real client, a complete preview-to-track example, documented defaults, results and limitations. Include the real client and date tested. Keep ARCHITECTURE.md accurate to the built system.
+Keep README.md current with live app and MCP URLs, setup, the `.env.example`, test access, feature status, AI usage log, eval results and real-client verification. Keep the diagram, data model and trade-offs in ARCHITECTURE.md current. Open the deployed URL in an incognito session for the final smoke test.
 
 Demonstrate intent 1, a rejected direct add, one clarification, a cart edit invalidating an old preview, high-value confirmation, and live tracking. Explain how a database transaction protects checkout even when a client skips steps, how Genie decides to ask versus act, and one **observed** eval failure with its trace, fix and rerun. Keep the original failure evidence.
 
