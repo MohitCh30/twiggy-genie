@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f2e9">
+  <title>Genie · Twiggy</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" aria-label="Twiggy home"><span class="brand-mark" aria-hidden="true">t.</span> twiggy</a>
+  <div class="top-actions"><span id="city" hidden></span><button id="preferences" class="secondary" hidden>Preferences</button><button id="sign-out" class="quiet" hidden>Log out</button></div>
+</header>
+
+<main>
+  <section id="welcome" class="welcome">
+    <div><p class="eyebrow">TWIGGY GENIE</p><h1>What are you hungry for?</h1>
+    <p>Tell Genie what you're craving, what to skip, and how soon you want it.</p></div>
+    <div class="auth-card">
+      <button id="demo" class="primary">Try an instant demo <span aria-hidden="true">↗</span></button>
+      <p class="muted">An isolated cart and simulated orders.</p>
+      <details id="account">
+        <summary>Sign in or create an account</summary>
+        <form id="auth">
+          <label>Email<input name="email" type="email" autocomplete="email" required></label>
+          <label>Password<input name="password" type="password" autocomplete="current-password" minlength="10" required></label>
+          <div class="actions"><button class="primary" name="mode" value="login">Sign in</button><button class="secondary" name="mode" value="signup">Sign up</button></div>
+        </form>
+      </details>
+      <p id="auth-error" role="alert"></p>
+    </div>
+  </section>
+
+  <section id="workspace" class="workspace" hidden>
+    <div class="chat panel">
+      <div class="panel-heading">
+        <div><p class="eyebrow">YOUR FOOD ASSISTANT</p><h1>Genie</h1></div>
+        <button class="secondary mobile-cart" id="open-cart">Cart</button>
+      </div>
+      <div id="conversation" class="conversation" role="log" aria-label="Conversation" aria-live="polite">
+        <div id="starter" class="starter">
+          <p>Good food, picked for you.</p>
+          <h2>What sounds good?</h2>
+          <div class="suggestions">
+            <button data-prompt="Order something spicy under ₹300 within 30 minutes, no peanuts, I'm vegetarian">Spicy veg under ₹300 <span aria-hidden="true">↗</span></button>
+            <button data-prompt="Show me vegetarian South Indian options">South Indian options <span aria-hidden="true">↗</span></button>
+            <button data-prompt="Get me a light Jain lunch">A light Jain lunch <span aria-hidden="true">↗</span></button>
+          </div>
+        </div>
+      </div>
+      <form id="compose">
+        <label class="sr-only" for="message">Message Genie</label>
+        <input id="message" name="text" placeholder="E.g. spicy, under ₹300, no peanuts…" autocomplete="off" maxlength="1000" required>
+        <button class="primary" id="send" aria-label="Send message">Send <span aria-hidden="true">↑</span></button>
+      </form>
+      <p class="disclaimer">Simulated orders · ETA is an estimate · Ask the restaurant about cross-contact</p>
+    </div>
+
+    <aside id="cart" class="panel cart" aria-label="Cart and orders">
+      <div class="panel-heading">
+        <div><p class="eyebrow">YOUR SELECTION</p><h2>Cart <span id="count" class="count">0</span></h2></div>
+        <button id="close-cart" class="quiet mobile-cart">Close</button>
+      </div>
+      <div id="cart-items"></div>
+      <div id="cart-total"></div>
+      <div id="orders" aria-live="polite"></div>
+    </aside>
+  </section>
+</main>
+
+<dialog id="settings">
+  <form id="profile">
+    <div class="panel-heading"><h2>Preferences</h2><button type="button" id="close-settings" class="quiet">Close</button></div>
+    <label>City<select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label>
+    <label>Delivery address<input name="address" maxlength="240" autocomplete="street-address" placeholder="Demo location if blank"></label>
+    <div class="fields"><label>Latitude <small>optional</small><input name="lat" type="number" step="any" min="-90" max="90"></label>
+      <label>Longitude <small>optional</small><input name="lng" type="number" step="any" min="-180" max="180"></label></div>
+    <div class="fields"><label>Diet<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-veg</option></select></label>
+    <label>Order budget (₹)<input name="budget" type="number" min="1" max="100000" placeholder="No saved cap"></label></div>
+    <fieldset><legend>Exclude allergens</legend>
+      <div class="check-list">
+      <label><input type="checkbox" name="allergens" value="dairy"> Dairy</label>
+      <label><input type="checkbox" name="allergens" value="egg"> Egg</label>
+      <label><input type="checkbox" name="allergens" value="gluten"> Gluten</label>
+      <label><input type="checkbox" name="allergens" value="peanut"> Peanut</label>
+      <label><input type="checkbox" name="allergens" value="shellfish"> Shellfish</label>
+      <label><input type="checkbox" name="allergens" value="soy"> Soy</label>
+      <label><input type="checkbox" name="allergens" value="tree_nut"> Tree nut</label>
+      </div>
+    </fieldset>
+    <button class="primary">Save preferences</button><p id="profile-error" role="alert"></p>
+  </form>
+</dialog>
+</body>
+</html>

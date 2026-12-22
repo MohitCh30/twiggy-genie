@@ -14,10 +14,13 @@ ALLERGY_ALIASES = {
 }
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
 DishType = Literal["veg", "egg", "nonveg"]
+CartAction = Literal["add", "set", "remove", "replace"]
 Quantity = Annotated[StrictInt, Field(ge=1, le=100)]
 Budget = Annotated[StrictInt, Field(ge=1, le=100000)]
 TotalCap = Annotated[StrictInt, Field(ge=0, le=100000)]
 Spice = Annotated[StrictInt, Field(ge=0, le=5)]
+EtaLimit = Annotated[StrictInt, Field(ge=1, le=300)]
+MinimumRating = Annotated[float, Field(ge=0, le=5)]
 DishID = Annotated[str, Field(pattern=r"^D\d{4}$")]
 RestaurantID = Annotated[str, Field(pattern=r"^R\d{3}$")]
 OrderID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -46,7 +49,7 @@ class Exclusions(Model):
     diet: Diet | None = None
     exclude_allergens: list[str] = Field(default_factory=list, max_length=20)
     max_total: TotalCap | None = None
-    max_eta_minutes: Annotated[StrictInt, Field(ge=1, le=300)] | None = None
+    max_eta_minutes: EtaLimit | None = None
 
     @field_validator("exclude_allergens")
     @classmethod
@@ -62,7 +65,7 @@ class Filters(Exclusions):
     min_spice: Spice | None = None
     max_spice: Spice | None = None
     max_price: Budget | None = None
-    min_rating: float | None = Field(None, ge=0, le=5)
+    min_rating: MinimumRating | None = None
 
     @model_validator(mode="after")
     def check_spice_range(self):
@@ -187,7 +190,7 @@ class Cart(Model):
 class Edit(Model):
     dish_id: DishID
     quantity: Quantity = 1
-    action: Literal["add", "set", "remove", "replace"] = "add"
+    action: CartAction = "add"
     replace_dish_id: DishID | None = None
     constraints: Exclusions | None = None
     expected_revision: int | None = Field(None, ge=0)
