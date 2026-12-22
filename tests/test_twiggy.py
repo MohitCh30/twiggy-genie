@@ -10,7 +10,7 @@ import jsonschema
 import pytest
 
 from twiggy.app import create_app
-from twiggy.db import Database, dataset_file
+from twiggy.db import Database, read_dataset
 from twiggy.evaluate import decode_events, pulse
 from twiggy.language import Interpreter, local_plan
 from twiggy.mcp_api import connect, invoke
@@ -21,18 +21,41 @@ TOOLS = {"search_restaurants", "get_menu", "add_to_cart", "view_cart", "preview_
 
 
 @pytest.fixture(scope="session")
-def source(tmp_path_factory):
+def catalogue():
+    dataset = (os.getenv("TWIGGY_DATASET")
+               or next(Path(".").glob("179*-twiggy_genie_v1/twiggy_genie_v1"), None)
+               or next(Path(".").glob("179*-twiggy_genie_v1.zip"), None))
+    return read_dataset(dataset, "restaurants.json", "dishes.json")
+
+
+@pytest.fixture(scope="session")
+def source(tmp_path_factory, catalogue):
     path = tmp_path_factory.mktemp("seed") / "test.sqlite3"
-    archive = os.getenv("TWIGGY_DATASET") or next(iter(Path(".").glob("179*-twiggy_genie_v1.zip")), None)
     db = Database(path)
     db.migrate()
-    with dataset_file(archive) as fixture:
-        files = [fixture.read("twiggy_genie_v1/" + name + ".json") for name in ("restaurants", "dishes")]
-    db.seed(*files)
-    db.seed(*files)
+    db.seed(*catalogue)
+    db.seed(*catalogue)
     with db.transaction() as tx:
         assert tx.execute("SELECT count(*) FROM dishes").fetchone()[0] == 3000
     return path
+
+
+def test_extracted_dataset_loads_locally_and_verifies_each_file(catalogue, tmp_path, monkeypatch):
+    folder = tmp_path / "twiggy_genie_v1"
+    folder.mkdir()
+    names = ("restaurants.json", "dishes.json")
+    for name, contents in zip(names, catalogue):
+        (folder / name).write_bytes(contents)
+
+    def unexpected_download(*args, **kwargs):
+        pytest.fail("An explicit local folder must never trigger a download.")
+
+    monkeypatch.setattr("twiggy.db.urllib.request.urlopen", unexpected_download)
+    assert read_dataset(folder, *names) == catalogue
+    assert read_dataset(tmp_path, *names) == catalogue
+    (folder / "dishes.json").write_bytes(b"[]")
+    with pytest.raises(ValueError, match="dishes.json checksum"):
+        read_dataset(folder, *names)
 
 
 @pytest.fixture
@@ -258,19 +281,49 @@ def test_language_limits():
     assert local_plan("Don't cancel my order").intent == "clarify"
 
 
-def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypatch):
+@pytest.mark.parametrize(("provider", "provider_url", "key_name", "model"), [
+    ("openrouter", "https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY", "scripted"),
+    ("groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai/gpt-oss-20b"),
+    ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY",
+     "nvidia/nemotron-3-ultra-550b-a55b"),
+])
+def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypatch, provider, provider_url, key_name, model):
     original = httpx.AsyncClient.post
     calls = []
+    monkeypatch.setenv("TWIGGY_PROVIDER", provider)
+    monkeypatch.setenv("TWIGGY_MODEL", model)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test")
+    monkeypatch.setenv("GROQ_API_KEY", "groq-test")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-test")
 
     async def provider_stub(self, url, **kwargs):
-        if url == "https://openrouter.ai/api/v1/chat/completions":
+        if url == provider_url:
+            assert kwargs["headers"]["Authorization"] == "Bearer " + os.environ[key_name]
+            assert kwargs["json"]["model"] == model
+            assert len(kwargs["json"]["tools"]) == 1
+            assert kwargs["json"]["tools"][0]["function"]["name"] == "interpret_request"
+            if provider == "nvidia":
+                assert kwargs["json"]["tool_choice"] == "required"
+                assert kwargs["json"]["chat_template_kwargs"] == {
+                    "enable_thinking": True, "force_nonempty_content": True,
+                }
+                assert kwargs["json"]["max_tokens"] == 2048
+            else:
+                assert kwargs["json"]["tool_choice"]["function"]["name"] == "interpret_request"
+            if provider == "groq":
+                assert kwargs["json"]["reasoning_effort"] == "low"
+                assert kwargs["json"]["max_completion_tokens"] == 1024
             calls.append(kwargs["json"])
             return httpx.Response(200, request=httpx.Request("POST", url), json={
                 "model": "scripted",
                 "usage": {"cost": 0, "prompt_tokens": 20, "completion_tokens": 12},
                 "choices": [{"message": {"tool_calls": [{"function": {
                     "name": "interpret_request",
-                    "arguments": json.dumps({"intent": "order", "filters": {"max_total": 900}}),
+                    "arguments": json.dumps({
+                        "intent": "order",
+                        "restaurant": "Example Kitchen",
+                        "filters": {"query": "spicy vegetarian", "veg": False, "quantity": 4, "max_total": 900},
+                    }),
                 }}]}}],
             })
         return await original(self, url, **kwargs)
@@ -278,14 +331,56 @@ def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypa
     monkeypatch.setattr(httpx.AsyncClient, "post", provider_stub)
 
     async def scenario():
-        async with client(db, Interpreter(key="stub", model="scripted")) as (http, _):
+        async with client(db, Interpreter()) as (http, _):
             auth = await token(http, diet="nonveg", budget=1000)
             events = await message(http, auth, "Order something spicy under 300 within 30 minutes, no peanuts, vegetarian")
-            quote = event(events, "preview")["preview"]
+            preview = event(events, "preview")
+            assert preview is not None, events
+            quote = preview["preview"]
             assert quote["cart"]["total"] < 300 and quote["cart"]["eta_minutes"] <= 30
             assert all(d["veg_type"] == "veg" and "peanut" not in d["allergens"] for d in quote["cart"]["items"])
+            assert quote["cart"]["items"][0]["quantity"] == 1
             assert event(events, "order") is None and "confirmation_id" not in quote
-            await message(http, auth, "yes")
+            approved = await message(http, auth, "yes")
+            assert event(approved, "message")["decision"] == "placed"
             assert len(calls) == 1
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("provider", "status", "embedded", "expected"), [
+    ("openrouter", 401, False, "OPENROUTER_HTTP_401"),
+    ("openrouter", 429, False, "OPENROUTER_HTTP_429"),
+    ("openrouter", 404, True, "OPENROUTER_HTTP_404"),
+    ("openrouter", None, False, "OPENROUTER_CONNECTION"),
+    ("groq", 429, False, "GROQ_HTTP_429"),
+    ("nvidia", 401, False, "NVIDIA_HTTP_401"),
+])
+def test_provider_failure_survives_stream_without_exposing_credentials(db, monkeypatch, provider, status, embedded, expected):
+    original = httpx.AsyncClient.post
+    monkeypatch.setenv("TWIGGY_PROVIDER", provider)
+
+    async def provider_stub(self, url, **kwargs):
+        if not url.endswith("/chat/completions"):
+            return await original(self, url, **kwargs)
+        request = httpx.Request("POST", url, headers=kwargs["headers"])
+        if status is None:
+            raise httpx.ConnectError("internal-connect-details", request=request)
+        upstream = {"code": status, "message": "private-upstream-details"}
+        body = {"choices": [{"error": upstream}]} if embedded else {"error": upstream}
+        return httpx.Response(200 if embedded else status, request=request, json=body)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", provider_stub)
+
+    async def scenario():
+        async with client(db, Interpreter(key="private-test-key", model="scripted")) as (http, _):
+            auth = await token(http)
+            events = await message(http, auth, "Order something spicy under 300")
+            assert event(events, "error")["code"] == expected
+            assert event(events, "preview") is None
+            assert event(events, "order") is None
+            assert events[-1]["type"] == "done"
+            assert "private-" not in json.dumps(events)
+            assert "internal-connect-details" not in json.dumps(events)
 
     asyncio.run(scenario())

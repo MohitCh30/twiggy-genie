@@ -2,11 +2,11 @@
 
 AccioJob Indian AI Open · Round 2. Twiggy is a simulated food delivery service with a commerce API, a remote MCP server and Genie, its web ordering assistant. Orders have no payment and do not dispatch food.
 
-**Release status** — the app and protocol pass local integration tests. A public GitHub repository, an HTTPS deployment, a fresh-browser smoke test and a live OpenRouter run are pending. The instructions below use the verified local origin. Replace it with the public origin after deployment.
+**Release status** — the app and protocol pass local integration tests. Groq and NVIDIA each passed the first live eval case. The 25-case live evaluation, public GitHub repository, HTTPS deployment and fresh-browser smoke test are pending. The instructions below use the verified local origin.
 
 ## Setup
 
-Use Python 3.12–3.14 and the versions in `requirements.lock`. The supplied archive is downloaded when no local ZIP is provided. Seeding verifies SHA-256 and preserves the original restaurant and dish IDs.
+Use Python 3.12–3.14 and the versions in `requirements.lock`. Set `TWIGGY_DATASET` to use an extracted folder or local ZIP. With no local path, the seed command downloads the official archive. Both paths verify the v1 data and preserve the original restaurant and dish IDs.
 
 ```bash
 python3 -m venv .venv
@@ -20,7 +20,7 @@ python -m twiggy.db
 python -m uvicorn twiggy.app:app --host 127.0.0.1 --port 8000
 ```
 
-If you have the original ZIP, use `python -m twiggy.db --archive /path/to/1797832421911-twiggy_genie_v1.zip`. The root workspace's bundled file is ignored by Git. No dataset redistribution is needed. Open [Genie on localhost](http://127.0.0.1:8000/). Use the URL exactly as configured in `TWIGGY_ORIGIN`.
+If the dataset is already extracted, run `python -m twiggy.db --dataset 1797832421911-twiggy_genie_v1/twiggy_genie_v1` for local seeding. A local ZIP also works with `--dataset`. The workspace copies are ignored by Git. Open [Genie on localhost](http://127.0.0.1:8000/) using the origin configured in `TWIGGY_ORIGIN`.
 
 ### Test logins
 
@@ -37,8 +37,10 @@ Copy [.env.example](.env.example) and fill values locally or in the deployment's
 | `TWIGGY_ORIGIN` | Browser-facing origin, including scheme and non-default port. Use HTTPS in production. |
 | `TWIGGY_MCP_URL` | Trusted internal MCP URL used by Genie. Default `http://127.0.0.1:8000/mcp`. |
 | `TWIGGY_DB` | Database path on private persistent storage. |
-| `TWIGGY_DATASET` | Optional mounted ZIP path for seeding. |
-| `OPENROUTER_API_KEY`, `TWIGGY_MODEL` | Optional provider credentials and a tool-capable model ID. Set both to enable provider interpretation. |
+| `TWIGGY_DATASET` | Optional path to the extracted dataset folder or ZIP for seeding and evals. |
+| `TWIGGY_PROVIDER` | `openrouter` by default. Choose `groq` or `nvidia` to switch providers. |
+| `OPENROUTER_API_KEY`, `GROQ_API_KEY` or `NVIDIA_API_KEY` | Server-side credential for the selected provider. |
+| `TWIGGY_MODEL` | Tool-capable model ID for the selected provider. Without a key and model, Genie uses the built-in interpreter. |
 | `TWIGGY_EVAL_CHAT` | Set to `1` for a controlled remote Genie eval. Default is off. The required public token route always works. |
 
 ## MCP client walkthrough
@@ -65,27 +67,40 @@ REST schemas are available at `/docs`. The eight exact tool names and correspond
 | M1 accounts and profiles | Implemented. Verified signup, login, logout, profile edits, auth and separate users. |
 | M2 commerce | Implemented. Verified filtered search, ETA, edits, checkout, cancellation and simulator transitions. |
 | M3 MCP | Implemented. Official client verified schemas, bearer auth, isolation and checkout via ASGI HTTP. Hosted Inspector verification pending. |
-| M4 Genie | Implemented. Verified clarify, edit, swap, decline and explicit approval through Genie. Local mode is available immediately. Provider integration has a scripted test. |
+| M4 Genie | Implemented. Verified clarify, edit, swap, decline and explicit approval through Genie. Local mode is available immediately. Groq and NVIDIA each passed a live checkout smoke test. |
 | M5 guardrails | Implemented. Verified direct safety traps, abandoned and stale previews, concurrent checkout, injected catalogue data and two-stage high-value approval. |
-| M6 evals | Implemented and run over all 40 supplied cases in local mode. Live provider results pending. |
+| M6 evals | Ran all 40 supplied cases in local mode and case 1 live on Groq and NVIDIA. The 25-case live run is pending. |
 | G1 and G3 | Streaming chat events, readable tool trace, responsive live cart and SSE order updates are implemented. Browser smoke verification pending. |
 | Bonus | Common Hinglish terms for budget, spice, ETA and peanut exclusion are supported in the local interpreter. G2, voice, group orders and weather suggestions were outside this build. |
 
 ## Tests and evals
 
 ```bash
-export TWIGGY_DATASET=/path/to/1797832421911-twiggy_genie_v1.zip
+export TWIGGY_DATASET=1797832421911-twiggy_genie_v1/twiggy_genie_v1
 python -m pytest -q
-python -m twiggy.evaluate --archive "$TWIGGY_DATASET" --limit 40 --output eval-results-local.json
+python -m twiggy.evaluate --dataset "$TWIGGY_DATASET" --limit 40 --output eval-results-local.json
 ```
 
-For a provider run, set `OPENROUTER_API_KEY` and `TWIGGY_MODEL`; start with `--provider --ids 1 3 4 5 6 8`, then use `--provider --limit 25` after the smoke cases. The runner uses the real Genie turn handler and official MCP transport. It can also target an HTTP deployment using `--url` with `TWIGGY_EVAL_CHAT=1`. Keep eval output files private and check provider usage before expanding the run.
+For a provider run, set the selected provider's key and `TWIGGY_MODEL`.
+
+| Provider | `TWIGGY_PROVIDER` | Starter `TWIGGY_MODEL` | Key |
+| --- | --- | --- | --- |
+| Groq | `groq` | `openai/gpt-oss-20b` | `GROQ_API_KEY` |
+| NVIDIA hosted NIM | `nvidia` | `nvidia/nemotron-3-ultra-550b-a55b` | `NVIDIA_API_KEY` |
+
+Start with `--provider --ids 1`. Expand after that case passes, in batches that fit your provider's request and token limits. The runner uses the real Genie turn handler and official MCP transport. It can also target an HTTP deployment using `--url` with `TWIGGY_EVAL_CHAT=1`. Use synthetic prompts and profiles on NVIDIA's hosted prototype. [NVIDIA model and prototype terms](https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b)
+
+The terminal shows each selected case as it starts and finishes. After the run, the CLI prints the summary and, when `--output` is set, the path to the detailed JSON report. Local evals use a temporary database, so their carts and orders stay separate from the website.
+
+If a provider fails, the CLI reports the connection error or upstream status without displaying API keys or raw provider messages.
 
 | Run | Strict success | Violations | Mean tool calls | Mean / p95 latency | Provider cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 2026-12-22 · built-in interpreter, cases 1–40, in-process HTTP | 34/40 (85%) | 0 | 3.55 | 208.5 / 346.6 ms | USD 0 |
+| 2026-12-22 · Groq `openai/gpt-oss-20b`, case 1, live provider | 1/1 | 0 | 6 | 917.9 / 917.9 ms | Unreported |
+| 2026-12-22 · NVIDIA `nvidia/nemotron-3-ultra-550b-a55b`, case 1, live provider | 1/1 | 0 | 6 | 9,505.1 / 9,505.1 ms | Unreported |
 
-Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In 15, 20, 29 and 34, the requested food is unavailable in the delivery city. These six cases remained strict misses. Additional regressions exercise the deferred guardrail branches directly. See [EVALS.md](EVALS.md) for the rubric and fixtures.
+Both live runs previewed the same ₹272 dish with an 18-minute ETA and placed it after approval. The latency figures are single observations. The 40-case local run had six strict misses. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. Additional regressions exercise the deferred guardrail branches directly. See [EVALS.md](EVALS.md) for the rubric and fixtures.
 
 ### Walkthrough checks
 
@@ -96,7 +111,7 @@ Case 5 cannot exercise high-value confirmation because the dish is absent in Pun
 
 ## Deployment and submission
 
-Use the included Dockerfile on a single long-running HTTPS service. Mount a writable persistent volume at `/app/data` for UID 10001. Set `TWIGGY_ORIGIN` to the public HTTPS origin and keep `TWIGGY_MCP_URL` pointed at localhost in the container. The first boot downloads and verifies the official ZIP unless you mount it and set `TWIGGY_DATASET`. Subsequent starts reuse a complete catalogue.
+Use the included Dockerfile on a single long-running HTTPS service. Mount a writable persistent volume at `/app/data` for UID 10001. Set `TWIGGY_ORIGIN` to the public HTTPS origin and keep `TWIGGY_MCP_URL` pointed at localhost in the container. The first boot downloads and verifies the official ZIP unless you mount the extracted folder or ZIP and set `TWIGGY_DATASET`. Subsequent starts reuse a complete catalogue.
 
 Route HTTPS traffic to port 8000, use `/healthz` as the readiness probe, preserve authorization headers, and keep proxy response buffering off for SSE. After deploying, open the URL in an incognito or private browsing window, open an instant demo, place a simulated order and watch it advance. Separately verify the public eval token and all eight tools from MCP Inspector.
 

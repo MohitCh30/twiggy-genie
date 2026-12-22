@@ -20,6 +20,11 @@ from .models import CITIES, DishSeed, Profile, RestaurantSeed
 
 DATASET_URL = "https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip"
 DATASET_HASH = "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f"
+DATASET_FILES = {
+    "restaurants.json": "4b5456c2fc5d90e8f641a93bf0ed376503597e3eab25f3b7b5b1142235eaed08",
+    "dishes.json": "c83e1dea36bc499cc46e5b01205694a7c3315d16720ab6caea08b3ed15b15c23",
+    "intents.json": "9135aee90a94cc974c912253203610d96d07e3c94f9afa4b1b42bd012df0a2bc",
+}
 PASSWORDS = PasswordHasher()
 
 
@@ -182,21 +187,33 @@ class Database:
             return profile
 
 
-def dataset_file(path=None):
+def read_dataset(path, *names):
     if path:
-        archive = Path(path).read_bytes()
+        path = Path(path)
+        if path.is_dir():
+            folder = path / "twiggy_genie_v1" if (path / "twiggy_genie_v1").is_dir() else path
+            files = []
+            for name in names:
+                expected = DATASET_FILES[name]
+                content = (folder / name).read_bytes()
+                if hashlib.sha256(content).hexdigest() != expected:
+                    raise ValueError(f"{name} checksum differs from the supplied v1 dataset.")
+                files.append(content)
+            return tuple(files)
+        archive = path.read_bytes()
     else:
         with urllib.request.urlopen(DATASET_URL, timeout=30) as response:
             archive = response.read(200_000)
     if hashlib.sha256(archive).hexdigest() != DATASET_HASH:
         raise ValueError("Dataset checksum differs from the v1 archive.")
-    return zipfile.ZipFile(io.BytesIO(archive))
+    with zipfile.ZipFile(io.BytesIO(archive)) as dataset:
+        return tuple(dataset.read(f"twiggy_genie_v1/{name}") for name in names)
 
 
 def main():
     parser = argparse.ArgumentParser(description="Migrate and seed a Twiggy database.")
-    parser.add_argument("--archive", default=os.getenv("TWIGGY_DATASET"),
-                        help="Local v1 ZIP. Downloads the official archive when omitted.")
+    parser.add_argument("--dataset", "--archive", default=os.getenv("TWIGGY_DATASET"),
+                        help="Extracted v1 folder or local ZIP. Downloads the official ZIP if no path is set.")
     parser.add_argument("--if-needed", action="store_true", help="Keep an existing complete catalogue.")
     args = parser.parse_args()
     db = Database(os.getenv("TWIGGY_DB", ".local/twiggy.sqlite3"))
@@ -207,8 +224,7 @@ def main():
             if tuple(counts) == (120, 3000):
                 print("Catalogue is already seeded.")
                 return
-    with dataset_file(args.archive) as data:
-        db.seed(data.read("twiggy_genie_v1/restaurants.json"), data.read("twiggy_genie_v1/dishes.json"))
+    db.seed(*read_dataset(args.dataset, "restaurants.json", "dishes.json"))
     print("Seeded 120 restaurants and 3,000 dishes.")
 
 

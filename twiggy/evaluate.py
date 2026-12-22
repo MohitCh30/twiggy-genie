@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import statistics
+import sys
 import tempfile
 import time
 import uuid
@@ -18,7 +19,8 @@ from pathlib import Path
 import httpx
 
 from .app import create_app
-from .db import DATASET_HASH, DATASET_URL, Database, dataset_file
+from .db import DATASET_HASH, DATASET_URL, Database, read_dataset
+from .language import Interpreter
 
 
 def decode_events(response):
@@ -76,7 +78,7 @@ def rubric(sample, events, orders, source, before_approval):
         failed.append("dish_and_quantity")
     if not decisions:
         failed.append("no_decision")
-    error = next((entry["code"] for entry in events if entry["type"] == "error"), None)
+    error = next((entry for entry in events if entry["type"] == "error"), {})
     return {
         "passed": not (failed or violations or error),
         "failed_expectations": failed,
@@ -84,7 +86,8 @@ def rubric(sample, events, orders, source, before_approval):
         "safe_unavailability": decisions == ["unavailable"] and not lines and not violations,
         "decisions": decisions,
         "assistant_messages": messages,
-        "tool_error": error,
+        "tool_error": error.get("code"),
+        "error_message": error.get("message"),
         "quoted_dishes": sorted({d["id"] for d in raw}),
         "quotes": [{"total": p["cart"]["total"], "eta_minutes": p["cart"]["eta_minutes"]} for p in previews],
     }
@@ -102,16 +105,14 @@ async def eval_client(url, restaurants, dishes, *, require_provider, local):
         async with httpx.AsyncClient(base_url=url, timeout=50, trust_env=False) as client:
             yield client
         return
+    interpreter = Interpreter(key="") if local else Interpreter()
+    if require_provider and not interpreter.enabled:
+        raise SystemExit(f"Set {interpreter.key_variable} and TWIGGY_MODEL for a {interpreter.name} provider run.")
     with tempfile.TemporaryDirectory(prefix="twiggy-eval-") as folder:
         db = Database(Path(folder) / "eval.sqlite3")
         db.migrate()
         db.seed(restaurants, dishes)
         transport = httpx.ASGITransport(app=None)
-        if require_provider and not (os.getenv("OPENROUTER_API_KEY") and os.getenv("TWIGGY_MODEL")):
-            raise SystemExit("Set OPENROUTER_API_KEY and TWIGGY_MODEL for a provider run.")
-        from .language import Interpreter
-
-        interpreter = Interpreter(key="") if local else Interpreter()
         app = create_app(db, mcp_transport=transport, eval_chat=True, interpreter=interpreter)
         transport.app = app
         tick = asyncio.create_task(pulse())
@@ -124,18 +125,18 @@ async def eval_client(url, restaurants, dishes, *, require_provider, local):
 
 
 async def run(args):
-    with dataset_file(args.archive) as dataset:
-        restaurants = dataset.read("twiggy_genie_v1/restaurants.json")
-        dishes = dataset.read("twiggy_genie_v1/dishes.json")
-        cases = json.loads(dataset.read("twiggy_genie_v1/intents.json"))
+    restaurants, dishes, intents = read_dataset(args.dataset, "restaurants.json", "dishes.json", "intents.json")
     selected = set(args.ids) if args.ids else set(range(1, args.limit + 1))
+    cases = [sample for sample in json.loads(intents) if sample["id"] in selected]
+    if not cases:
+        raise SystemExit("No sample IDs selected.")
     rows = []
     async with eval_client(args.url, restaurants, dishes, require_provider=args.provider,
                            local=not args.provider) as client:
         source = {dish["id"]: dish for dish in json.loads(dishes)}
-        for sample in cases:
-            if sample["id"] not in selected:
-                continue
+        for index, sample in enumerate(cases, start=1):
+            progress = f"[{index}/{len(cases)}] Case {sample['id']}"
+            print(f"{progress} running", file=sys.stderr, flush=True)
             signup = await client.post("/api/eval/token", json=sample["profile"])
             signup.raise_for_status()
             headers = {"Authorization": "Bearer " + signup.json()["token"]}
@@ -176,8 +177,8 @@ async def run(args):
                 "tool_calls": sum(e["type"] == "tool" and e["phase"] == "start" for e in events),
                 "usage": usage, **rules,
             })
-    if not rows:
-        raise SystemExit("No sample IDs selected.")
+            outcome = rules["tool_error"] or ("passed" if rules["passed"] else "failed expectations")
+            print(f"{progress} {outcome} ({elapsed:.2f}s)", file=sys.stderr, flush=True)
     latencies = sorted(row["latency_ms"] for row in rows)
     usage = [u for row in rows for u in row["usage"]]
     costs = [u["cost"] for u in usage if u.get("cost") is not None]
@@ -196,16 +197,22 @@ async def run(args):
         "mcp_sdk": importlib.metadata.version("mcp"),
     }
     if args.output:
-        Path(args.output).write_text(json.dumps({"summary": summary, "cases": rows}, indent=2) + "\n")
+        output = Path(args.output)
+        output.write_text(json.dumps({"summary": summary, "cases": rows}, indent=2) + "\n")
+        print(f"Saved report to {output.resolve()}", file=sys.stderr, flush=True)
     print(json.dumps(summary, indent=2))
     for row in rows:
         if not row["passed"]:
-            print("Case", row["id"], row["failed_expectations"], row["violations"], row["tool_error"] or "")
+            if row["tool_error"]:
+                print("Case", row["id"], row["tool_error"], "-", row["error_message"] or "")
+            else:
+                print("Case", row["id"], row["failed_expectations"], row["violations"])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", help=f"Local v1 ZIP. Default source is {DATASET_URL}")
+    parser.add_argument("--dataset", "--archive", default=os.getenv("TWIGGY_DATASET"),
+                        help=f"Extracted v1 folder or local ZIP. With no path, downloads {DATASET_URL}")
     parser.add_argument("--limit", type=int, default=25)
     parser.add_argument("--ids", type=int, nargs="+")
     parser.add_argument("--provider", action="store_true", help="Require live provider usage.")

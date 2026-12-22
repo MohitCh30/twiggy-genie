@@ -5,7 +5,7 @@ Twiggy runs as a single FastAPI application. It serves the Genie web UI, the com
 ```mermaid
 flowchart LR
     B[Browser] -->|Same-site cookie| G[Genie chat and SSE]
-    G -->|Optional structured interpretation| L[OpenRouter]
+    G -->|Optional structured interpretation| L[OpenRouter, Groq, or NVIDIA]
     G -->|HTTP bearer| M["MCP /mcp"]
     E[External MCP client] -->|HTTP bearer| M
     B -->|Profile and account| A[Account API]
@@ -67,7 +67,7 @@ Order state is a function of the persisted placement time. At 15, 30, 60 and 90 
 ## Genie decisions
 
 1. Handle approve, decline and recognized edits in code. Replayed turns and overlapping turns cannot mutate twice. An affirmative with an edit goes down the edit path.
-2. Convert text to a proposed intent and bounded filters. The built-in interpreter handles the demo without credentials. If configured, an OpenRouter model makes one structured interpretation call for broader language. Deterministically extracted restrictions survive the model's response.
+2. Convert text to a proposed intent and bounded filters. The built-in interpreter handles the demo without credentials. If configured, the selected OpenRouter, Groq, or NVIDIA model makes one structured interpretation call for broader language. Deterministically extracted restrictions survive the model's response. For open-ended orders, catalogue ranking selects the dish and venue within the user's limits.
 3. Ask a single question when the user hasn't given a goal, a required food choice or an identifiable line. If a named dish or venue has no safe match, ask before substituting. A browse request calls the catalogue and shows results.
 4. For a clear order, find a match, update the cart and display the preview with price and ETA. A quantity edit or atomic same-restaurant replacement gets a fresh preview. Stream tool events and structured results from MCP through chat.
 5. Keep model calls, credentials, user address and confirmation capabilities server-side. The provider receives the user's newest message, dietary constraints and relevant cart names. It receives no restaurant descriptions or saved delivery address. Escape all catalogue and user text at the DOM boundary.
