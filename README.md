@@ -2,7 +2,9 @@
 
 AccioJob Indian AI Open · Round 2. Twiggy is a simulated food delivery service with a commerce API, a remote MCP server and Genie, its web ordering assistant. Orders have no payment and do not dispatch food.
 
-**Release status** — the [GitHub repository](https://github.com/MohitCh30/twiggy-genie) is public. Groq and NVIDIA each passed the first live eval case. The 25-case live eval and public app and MCP URLs are pending.
+**Live demo** · [Open Genie](https://twiggy-genie-w42v.onrender.com/) · [MCP endpoint](https://twiggy-genie-w42v.onrender.com/mcp) · [Health check](https://twiggy-genie-w42v.onrender.com/healthz)
+
+The Render Free demo uses the built-in interpreter. The hosted browser checkout and authenticated MCP flow passed verification. Groq and NVIDIA each passed a separate live eval case. The 25-case live provider evaluation is pending.
 
 ## Setup
 
@@ -51,7 +53,7 @@ curl --fail-with-body -sS http://127.0.0.1:8000/api/eval/token \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
 
-Copy only the returned token value into the MCP client's authorization header. Treat it as a secret. Tokens expire after 24 hours. Use Streamable HTTP at `http://127.0.0.1:8000/mcp` with the header `Authorization: Bearer <token>`. In MCP Inspector, select the Streamable HTTP transport, enter that server URL, add the authorization header, connect and list tools. The official SDK v1.30.0 client verified discovery and calls through the application's ASGI HTTP transport. Inspector on a public URL still needs verification.
+Copy only the returned token value into the MCP client's authorization header. Treat it as a secret. Tokens expire after 24 hours. Use Streamable HTTP at `http://127.0.0.1:8000/mcp` with the header `Authorization: Bearer <token>`. For the hosted demo, use the public origin for both the token request and the MCP endpoint. In MCP Inspector, select the Streamable HTTP transport, enter that server URL, add the authorization header, connect and list tools. The official SDK v1.30.0 client verified the local protocol. The hosted HTTP smoke test verified bearer authentication, all eight tools, checkout, and tracking.
 
 1. Call `search_restaurants` with `{"max_total":299,"min_spice":4,"max_eta_minutes":30}` to find eligible options.
 2. For a fixed checkout fixture call `get_menu` with `{"restaurant_id":"R001"}`, then `add_to_cart` with `{"dish_id":"D0001","quantity":1}`. The total is ₹343. `view_cart` returns the same cart and its estimated ETA.
@@ -66,11 +68,11 @@ REST schemas are available at `/docs`. The eight exact tool names and correspond
 | --- | --- |
 | M1 accounts and profiles | Implemented. Verified signup, login, logout, profile edits, auth and separate users. |
 | M2 commerce | Implemented. Verified filtered search, ETA, edits, checkout, cancellation and simulator transitions. |
-| M3 MCP | Implemented. Official client verified schemas, bearer auth, isolation and checkout via ASGI HTTP. Hosted Inspector verification pending. |
+| M3 MCP | Implemented. Verified locally with the official client and on the public endpoint over Streamable HTTP. |
 | M4 Genie | Implemented. Verified clarify, edit, swap, decline and explicit approval through Genie. Local mode is available immediately. Groq and NVIDIA each passed a live checkout smoke test. |
 | M5 guardrails | Implemented. Verified direct safety traps, abandoned and stale previews, concurrent checkout, injected catalogue data and two-stage high-value approval. |
 | M6 evals | Ran all 40 supplied cases in local mode and case 1 live on Groq and NVIDIA. The 25-case live run is pending. |
-| G1 and G3 | Streaming chat events, readable tool trace, responsive live cart and SSE order updates are implemented. Browser smoke verification pending. |
+| G1 and G3 | Streaming chat events, readable tool trace, responsive live cart and SSE order updates are implemented. The hosted browser demo passed preview and confirmation checks. |
 | Bonus | Common Hinglish terms for budget, spice, ETA and peanut exclusion are supported in the local interpreter. G2, voice, group orders and weather suggestions were outside this build. |
 
 ## Tests and evals

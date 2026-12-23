@@ -3,13 +3,10 @@ services:
     name: twiggy-genie
     runtime: docker
     branch: main
-    plan: 0.5c-512mb
+    plan: free
     region: singapore
+    autoDeployTrigger: "off"
     healthCheckPath: /healthz
     envVars:
       - key: PORT
         value: "8000"
-    disk:
-      name: twiggy-data
-      mountPath: /app/data
-      sizeGB: 1

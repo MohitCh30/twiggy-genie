@@ -102,6 +102,6 @@ The top-level lifespan owns the MCP session manager. The application registers i
 
 ## Deployment
 
-The included Dockerfile runs a single service. The [Render Blueprint](render.yaml) specifies a 1 GB persistent disk at `/app/data`, where the container runs as UID 10001. Render supplies the public HTTPS origin automatically through `RENDER_EXTERNAL_URL`. Set `TWIGGY_ORIGIN` explicitly when serving another domain. Keep `TWIGGY_MCP_URL` on the container's localhost. The first boot downloads and verifies the official dataset unless you configure a mounted copy through `TWIGGY_DATASET`. Subsequent starts reuse the seeded catalogue.
+The included Dockerfile runs a single service. The [Render Blueprint](render.yaml) uses the free plan with automatic deploys off. SQLite lives in the container at `/app/data`. A spin-down, restart, or redeploy can reset accounts and orders. On a fresh instance, startup downloads and verifies the official catalogue. Render supplies the public HTTPS origin through `RENDER_EXTERNAL_URL`. Set `TWIGGY_ORIGIN` explicitly when serving another domain. Keep `TWIGGY_MCP_URL` on the container's localhost.
 
 Route HTTPS traffic to port 8000, use `/healthz` for readiness, preserve bearer headers, and disable proxy response buffering for SSE. Verify the browser flow from a fresh private session and the public `/api/eval/token` and `/mcp` flow with MCP Inspector. Record the resulting public URLs in the README.
