@@ -51,7 +51,7 @@ def remote(request):
 
 def create_app(db=None, *, origin=None, mcp_url=None, mcp_transport=None, eval_chat=None, interpreter=None):
     db = db or Database(os.getenv("TWIGGY_DB", ".local/twiggy.sqlite3"))
-    origin = (origin or os.getenv("TWIGGY_ORIGIN", "http://127.0.0.1:8000")).rstrip("/")
+    origin = (origin or os.getenv("TWIGGY_ORIGIN") or os.getenv("RENDER_EXTERNAL_URL") or "http://127.0.0.1:8000").rstrip("/")
     mcp_url = mcp_url or os.getenv("TWIGGY_MCP_URL", "http://127.0.0.1:8000/mcp")
     if eval_chat is None:
         eval_chat = os.getenv("TWIGGY_EVAL_CHAT") == "1"

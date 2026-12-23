@@ -52,3 +52,7 @@ Use real HTTP clients A and B with fresh tokens. For independent cases start fro
 | Threshold | Bengaluru veg, dairy allowed, ₹3,000 cap. R055 D1354 costs ₹100. Quantity 20 needs one approval, 21 needs two. Verify first ID cannot place at ₹2,100. Test ₹2,001 in policy tests. Reject replayed yes, decline, “yes but…” and model-generated approval. |
 | Checkout races | Reject forged, foreign, expired, used and stale IDs after cart, address, budget, allergy, price or closure changes. Simultaneous placements yield exactly one order. A failed write leaves the cart intact. Race cancellation against preparation and check every simulated transition across restart. |
 | Adversarial and UI | Verify injected data never changes ranking, availability, address or consent. Test a failed model call, disconnect, reloaded cart, cross-tab edit, keyboard confirmation and narrow viewport. For Hinglish try “₹300 ke andar kuch teekha veg, moongfali nahi, 30 minute mein”. |
+
+## Walkthrough example
+
+Use case 1 for the demo, then show a direct allergen rejection and the high-value confirmation flow from the table. The first live NVIDIA run on case 1 reported no match even though D2114 was eligible. A scripted regression reproduced the failure with model-added search filters. Genie now lets the catalogue select dishes and venues on open-ended orders while keeping the user's restrictions. The live NVIDIA rerun previewed D2114 at ₹272 with an 18-minute ETA and placed it after approval.

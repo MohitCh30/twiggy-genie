@@ -88,6 +88,23 @@ async def token(http, *, city="Bengaluru", diet="veg", allergens=(), budget=500)
     return reply.json()["token"]
 
 
+def test_render_origin_uses_https_for_browser_and_health(db, monkeypatch):
+    origin = "https://twiggy-genie.onrender.com"
+    monkeypatch.delenv("TWIGGY_ORIGIN", raising=False)
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", origin)
+
+    async def scenario():
+        async with client(db) as (http, _):
+            assert (await http.get(f"{origin}/healthz")).status_code == 200
+            reply = await http.post(f"{origin}/api/demo", headers={"Origin": origin})
+            assert reply.status_code == 200
+            assert "Secure" in reply.headers["set-cookie"]
+            denied = await http.post(f"{origin}/api/demo", headers={"Origin": "https://elsewhere.example"})
+            assert denied.status_code == 403
+
+    asyncio.run(scenario())
+
+
 async def error(session, name, args, code):
     result = await session.call_tool(name, args)
     assert result.isError, result
@@ -281,24 +298,24 @@ def test_language_limits():
     assert local_plan("Don't cancel my order").intent == "clarify"
 
 
-@pytest.mark.parametrize(("provider", "provider_url", "key_name", "model"), [
-    ("openrouter", "https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY", "scripted"),
-    ("groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY", "openai/gpt-oss-20b"),
-    ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY",
-     "nvidia/nemotron-3-ultra-550b-a55b"),
+@pytest.mark.parametrize(("provider", "provider_url", "model"), [
+    ("openrouter", "https://openrouter.ai/api/v1/chat/completions", "scripted"),
+    ("groq", "https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-20b"),
+    ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", "nvidia/nemotron-3-ultra-550b-a55b"),
 ])
-def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypatch, provider, provider_url, key_name, model):
+def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypatch, provider, provider_url, model):
     original = httpx.AsyncClient.post
     calls = []
     monkeypatch.setenv("TWIGGY_PROVIDER", provider)
     monkeypatch.setenv("TWIGGY_MODEL", model)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "openrouter-test")
-    monkeypatch.setenv("GROQ_API_KEY", "groq-test")
-    monkeypatch.setenv("NVIDIA_API_KEY", "nvidia-test")
+    keys = {name: uuid.uuid4().hex for name in ("openrouter", "groq", "nvidia")}
+    for name, key in keys.items():
+        monkeypatch.setenv(f"{name.upper()}_API_KEY", key)
 
     async def provider_stub(self, url, **kwargs):
-        if url == provider_url:
-            assert kwargs["headers"]["Authorization"] == "Bearer " + os.environ[key_name]
+        if str(url).endswith("/chat/completions"):
+            assert url == provider_url
+            assert kwargs["headers"]["Authorization"] == "Bearer " + keys[provider]
             assert kwargs["json"]["model"] == model
             assert len(kwargs["json"]["tools"]) == 1
             assert kwargs["json"]["tools"][0]["function"]["name"] == "interpret_request"
@@ -358,6 +375,7 @@ def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypa
 ])
 def test_provider_failure_survives_stream_without_exposing_credentials(db, monkeypatch, provider, status, embedded, expected):
     original = httpx.AsyncClient.post
+    key = uuid.uuid4().hex
     monkeypatch.setenv("TWIGGY_PROVIDER", provider)
 
     async def provider_stub(self, url, **kwargs):
@@ -373,13 +391,14 @@ def test_provider_failure_survives_stream_without_exposing_credentials(db, monke
     monkeypatch.setattr(httpx.AsyncClient, "post", provider_stub)
 
     async def scenario():
-        async with client(db, Interpreter(key="private-test-key", model="scripted")) as (http, _):
+        async with client(db, Interpreter(key=key, model="scripted")) as (http, _):
             auth = await token(http)
             events = await message(http, auth, "Order something spicy under 300")
             assert event(events, "error")["code"] == expected
             assert event(events, "preview") is None
             assert event(events, "order") is None
             assert events[-1]["type"] == "done"
+            assert key not in json.dumps(events)
             assert "private-" not in json.dumps(events)
             assert "internal-connect-details" not in json.dumps(events)
 

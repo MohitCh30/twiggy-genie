@@ -99,3 +99,9 @@ The public eval route is `POST /api/eval/token`. It creates a fresh user on ever
 | `cancel_order` | `POST /api/orders/{order_id}/cancel` |
 
 The top-level lifespan owns the MCP session manager. The application registers its own routes before the MCP mount. The server validates the host and request origin, including forwarded requests at the public HTTPS origin. See [README.md](README.md) for runtime configuration and the verification status.
+
+## Deployment
+
+The included Dockerfile runs a single service. The [Render Blueprint](render.yaml) specifies a 1 GB persistent disk at `/app/data`, where the container runs as UID 10001. Render supplies the public HTTPS origin automatically through `RENDER_EXTERNAL_URL`. Set `TWIGGY_ORIGIN` explicitly when serving another domain. Keep `TWIGGY_MCP_URL` on the container's localhost. The first boot downloads and verifies the official dataset unless you configure a mounted copy through `TWIGGY_DATASET`. Subsequent starts reuse the seeded catalogue.
+
+Route HTTPS traffic to port 8000, use `/healthz` for readiness, preserve bearer headers, and disable proxy response buffering for SSE. Verify the browser flow from a fresh private session and the public `/api/eval/token` and `/mcp` flow with MCP Inspector. Record the resulting public URLs in the README.

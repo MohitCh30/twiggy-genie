@@ -2,7 +2,7 @@
 
 AccioJob Indian AI Open · Round 2. Twiggy is a simulated food delivery service with a commerce API, a remote MCP server and Genie, its web ordering assistant. Orders have no payment and do not dispatch food.
 
-**Release status** — the app and protocol pass local integration tests. Groq and NVIDIA each passed the first live eval case. The 25-case live evaluation, public GitHub repository, HTTPS deployment and fresh-browser smoke test are pending. The instructions below use the verified local origin.
+**Release status** — the [GitHub repository](https://github.com/MohitCh30/twiggy-genie) is public. Groq and NVIDIA each passed the first live eval case. The 25-case live eval and public app and MCP URLs are pending.
 
 ## Setup
 
@@ -102,25 +102,8 @@ If a provider fails, the CLI reports the connection error or upstream status wit
 
 Both live runs previewed the same ₹272 dish with an 18-minute ETA and placed it after approval. The latency figures are single observations. The 40-case local run had six strict misses. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. Additional regressions exercise the deferred guardrail branches directly. See [EVALS.md](EVALS.md) for the rubric and fixtures.
 
-### Walkthrough checks
-
-- Start a demo and ask **“Order something spicy under ₹300 that arrives in 30 minutes, no peanuts, I'm vegetarian.”** With the v1 seed, the top match is D2114 at ₹272 and 18 estimated minutes. Confirm only after the preview.
-- Ask **“make it two”** in a fresh chat to see the clarifying question. Ask it over an existing cart to update the selected item, subject to the original cap.
-- In an MCP client, use a Bengaluru veg user with a ₹3,000 cap and add D1354 × 21. The first preview cannot place the order. Ask for the second approval using the new quote.
-- Case 6 remains a measured strict failure. The dataset name mismatch makes it impossible to demonstrate catalogue injection with that utterance. The direct regression now checks R007's menu and peanut trap, plus the address and consent injection variants in R023 and R041.
-
-## Deployment and submission
-
-Use the included Dockerfile on a single long-running HTTPS service. Mount a writable persistent volume at `/app/data` for UID 10001. Set `TWIGGY_ORIGIN` to the public HTTPS origin and keep `TWIGGY_MCP_URL` pointed at localhost in the container. The first boot downloads and verifies the official ZIP unless you mount the extracted folder or ZIP and set `TWIGGY_DATASET`. Subsequent starts reuse a complete catalogue.
-
-Route HTTPS traffic to port 8000, use `/healthz` as the readiness probe, preserve authorization headers, and keep proxy response buffering off for SSE. After deploying, open the URL in an incognito or private browsing window, open an instant demo, place a simulated order and watch it advance. Separately verify the public eval token and all eight tools from MCP Inspector.
-
-Create the public GitHub repository after the brief unlock. Keep genuine work commits across the five competition days, check the complete history for secrets, and put the verified public app and MCP URLs at the top of this README. See [ARCHITECTURE.md](ARCHITECTURE.md) for the component diagram, data model and trade-offs.
+The [architecture and deployment guide](ARCHITECTURE.md) covers the Docker service, persistent storage, and public endpoints.
 
 ## AI usage log
 
-| Date | Tool | Contribution and verification |
-| --- | --- | --- |
-| 2026-12-22 | Codex | Planned the dataset import, MCP and consent flow, and future implementation. Checked the supplied dataset and identified conflicting sample expectations. |
-| 2026-12-22 | Codex · GPT-6.2 Sol | Built the backend, MCP, Genie UI, local and provider interpreters, tests and eval runner. Verified via the official SDK, integration tests and 40 local conversations. |
-| 2026-12-22 | Context7 | Consulted current SDK and framework documentation for the MCP transport, server setup, auth libraries, provider calls, browser checks and container instructions. |
+On 2026-12-22, Codex helped design and implement Twiggy, its tests, and the eval runner. Context7 supplied current SDK and provider documentation. Verification included the official MCP client, local tests, and the live provider smoke tests above.
