@@ -12,9 +12,9 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from .db import Problem, digest, encode
-from .language import APPROVALS, DECLINES, Interpreter, normalize
+from .language import APPROVALS, DECLINES, Interpreter, Plan, local_plan, merge_limits, normalize, order_reference
 from .mcp_api import connect, invoke
-from .models import Model, OrderID
+from .models import Exclusions, Filters, Model, OrderID, allergens
 
 TOOL_LABELS = {
     "view_cart": "Read your cart", "search_restaurants": "Find matching dishes",
@@ -60,7 +60,13 @@ class Genie:
                 raise Problem("TURN_REPLAY", "This message was already processed.")
             tx.execute("UPDATE chats SET active_turn=?,active_until=? WHERE user_id=?",
                        (turn.turn_id, self.db.now() + 60, uid))
-            return json.loads(state["pending"]) if state["pending"] else None
+            pending = json.loads(state["pending"]) if state["pending"] else None
+            draft = Plan.model_validate_json(state["draft"]) if state["draft"] else None
+            return pending, draft
+
+    def save_draft(self, uid, plan):
+        with self.db.transaction(write=True) as tx:
+            tx.execute("UPDATE chats SET draft=? WHERE user_id=?", (plan.model_dump_json() if plan else None, uid))
 
     def finish(self, uid, turn):
         with self.db.transaction(write=True) as tx:
@@ -104,32 +110,37 @@ class Genie:
             yield session
 
     async def run(self, uid, token, turn):
-        pending = await run_in_threadpool(self.begin, uid, turn)
+        pending, draft = await run_in_threadpool(self.begin, uid, turn)
         try:
             async with asyncio.timeout(40), self.tools(token) as session:
                 try:
-                    async for item in self.process(uid, turn, pending, session):
+                    async for item in self.process(uid, turn, pending, draft, session):
                         yield item
                 except Problem as exc:
                     yield event("error", **exc.body())
         finally:
             await run_in_threadpool(self.finish, uid, turn)
 
-    async def process(self, uid, turn, pending, session):
+    async def process(self, uid, turn, pending, draft, session):
         text = approved_text(turn.text)
-        if text in DECLINES:
-            if turn.preview_ref and (pending is None or turn.preview_ref != pending["ref"]):
-                yield event("message", text="That preview was replaced or expired.", decision="clarify")
+        if text in {"start over", "start a new order", "abandon this request"} or (
+            text in DECLINES and draft and not pending and not turn.preview_ref
+        ):
+            await run_in_threadpool(self.revoke_preview, uid, pending)
+            await run_in_threadpool(self.save_draft, uid, None)
+            yield event("message", text="Request cleared. What would you like to order?", decision="declined")
+            return
+        if text in APPROVALS | DECLINES:
+            current = await run_in_threadpool(self.pending_quote, uid)
+            if not current or turn.preview_ref != current["preview_ref"]:
+                yield event("message", text="Review your current cart to get a fresh preview.", decision="clarify")
                 return
+        if text in DECLINES:
             await run_in_threadpool(self.revoke_preview, uid, pending)
             yield event("message", text="Order declined. Your cart is still here.", decision="declined")
             return
 
         if text in APPROVALS:
-            if pending is None or (turn.preview_ref and turn.preview_ref != pending["ref"]):
-                yield event("message", text="There is no matching preview to confirm. Ask to review your cart.",
-                            decision="clarify")
-                return
             name = "preview_order" if pending["again"] else "place_order"
             args = {"previous_confirmation_id" if pending["again"] else "confirmation_id": pending["id"]}
             yield event("tool", name=name, phase="start", label=TOOL_LABELS[name])
@@ -158,6 +169,10 @@ class Genie:
         yield event("cart", cart=cart)
 
         if text in {"review my cart", "review cart", "preview order", "checkout", "check out"}:
+            if draft and (draft.awaiting_allergen or draft.filters.model_dump(exclude_defaults=True)):
+                yield event("message", text="Finish or clear your pending request before checkout. What should I do?",
+                            decision="clarify")
+                return
             if not cart["items"]:
                 yield event("message", text="Your cart is empty. What would you like to order?", decision="clarify")
                 return
@@ -165,37 +180,71 @@ class Genie:
                 yield item
             return
 
+        local = local_plan(turn.text)
+        if draft and draft.awaiting_allergen:
+            try:
+                clarified = allergens(re.split(r"\s+(?:and|or)\s+|[,/]", text))
+            except ValueError:
+                clarified = []
+            if not clarified:
+                yield event("message", text="Which ingredients should I exclude? Reply with the ingredient list.",
+                            decision="clarify")
+                return
+            filters = merge_limits(Filters(exclude_allergens=clarified), draft.filters)
+            await run_in_threadpool(self.save_draft, uid, Plan(intent="clarify", filters=filters))
+            yield event("message", text="I’ll exclude those ingredients. What would you like to order?", decision="clarify")
+            return
+        if draft and (
+            (draft.intent in {"track", "cancel"} and re.fullmatch(r"(?:order\s+)?[0-9a-f]{32}", text))
+            or (draft.intent in {"set", "remove", "replace"} and local.intent == "order" and local.filters.query
+                and not re.search(r"\b(?:order|get me)\b", text))
+        ):
+            local = draft.model_copy(update={"target": order_reference(text) or local.filters.query,
+                                             "filters": merge_limits(draft.filters, local.filters)})
+        if draft:
+            local = local.model_copy(update={"filters": merge_limits(local.filters, draft.filters)})
+        if local.filters.model_dump(include=set(Exclusions.model_fields), exclude_defaults=True) or local.awaiting_allergen:
+            await run_in_threadpool(self.save_draft, uid, transaction_draft(local))
         profile = await run_in_threadpool(self.db.profile, uid)
-        if self.interpreter.enabled:
+        if self.interpreter.uses_provider(local):
             await run_in_threadpool(self.db.limit, f"provider-user:{uid}", 10)
             await run_in_threadpool(self.db.limit, "provider-daily", 120, 86400)
-        plan, usage = await self.interpreter.interpret(turn.text, profile, cart)
+        plan, usage = await self.interpreter.interpret(turn.text, profile, cart, local=local)
         yield event("usage", **usage)
+        ordering_draft = transaction_draft(plan)
         if plan.intent == "clarify":
+            continuation = draft if draft and draft.intent != "clarify" and not plan.awaiting_allergen else ordering_draft
+            if continuation is draft:
+                continuation = draft.model_copy(update={"filters": merge_limits(draft.filters, plan.filters)})
+            await run_in_threadpool(self.save_draft, uid, continuation)
             question = (plan.question or "What would you like to order?").split("?")[0].rstrip(".!") + "?"
             yield event("message", text=question, decision="clarify")
             return
         if plan.intent in {"track", "cancel"}:
             target = plan.target or await run_in_threadpool(self.newest_order, uid, multiple_ok=plan.intent == "track")
             if not target or not re.fullmatch(r"[0-9a-f]{32}", target):
+                await run_in_threadpool(self.save_draft, uid, plan)
                 yield event("message", text="Which order should I look up? Paste its order ID.", decision="clarify")
                 return
             name = "track_order" if plan.intent == "track" else "cancel_order"
             yield event("tool", name=name, phase="start", label=TOOL_LABELS[name])
             order = await invoke(session, name, {"order_id": target})
+            if draft and draft.intent in {"track", "cancel"}:
+                await run_in_threadpool(self.save_draft, uid, None)
             yield event("tool", name=name, phase="done", label=TOOL_LABELS[name])
             yield event("order", order=order)
             yield event("message", text=f"Order status is {order['status'].replace('_', ' ').lower()}.", decision=plan.intent)
             return
 
         filters = plan.filters.model_dump(exclude_defaults=True)
-        constraints = {key: filters[key] for key in ("diet", "exclude_allergens", "max_total", "max_eta_minutes")
-                       if key in filters}
+        constraints = ordering_draft.filters.model_dump(include=set(Exclusions.model_fields), exclude_defaults=True)
         edit = {"constraints": constraints, "expected_revision": cart["revision"]}
         if plan.intent in {"set", "remove", "replace"}:
             lines = [line for line in cart["items"] if not plan.target
                      or normalize(plan.target) in normalize(line["name"]) or plan.target.upper() == line["dish_id"]]
             if len(lines) != 1:
+                if lines or cart["items"]:
+                    await run_in_threadpool(self.save_draft, uid, plan)
                 yield event("message", text="Which item should I change?", decision="clarify")
                 return
             line = lines[0]
@@ -209,6 +258,8 @@ class Genie:
                 if plan.milder:
                     filters["max_spice"] = line["spice_level"] - 1
                     filters.pop("min_spice", None)
+                if filters.get("query"):
+                    filters["dish_only"] = True
                 yield event("tool", name="get_menu", phase="start", label=TOOL_LABELS["get_menu"])
                 menu = await invoke(session, "get_menu", {"restaurant_id": cart["restaurant_id"], "filters": filters})
                 choices = [dish for dish in menu["dishes"] if dish["dish_id"] != line["dish_id"]]
@@ -221,6 +272,7 @@ class Genie:
                     choices = [dish for dish in choices if remainder + dish["price"] * line["quantity"] <= min(cap_options)]
                 yield event("tool", name="get_menu", phase="done", label=f"Found {len(choices)} replacements")
                 if not choices or not menu["is_open"]:
+                    await run_in_threadpool(self.save_draft, uid, ordering_draft)
                     yield event("message", text="I couldn’t find a replacement that fits. Keep the original or choose another dish?",
                                 decision="unavailable")
                     return
@@ -229,14 +281,18 @@ class Genie:
             dish_query = filters.get("query")
             if plan.restaurant:
                 filters["query"] = plan.restaurant
+                filters.pop("dish_only", None)
+            elif dish_query:
+                filters["dish_only"] = True
             yield event("tool", name="search_restaurants", phase="start", label=TOOL_LABELS["search_restaurants"])
-            menus = (await invoke(session, "search_restaurants", filters))["restaurants"]
+            found = await invoke(session, "search_restaurants", filters)
+            menus = found["restaurants"]
             if plan.restaurant:
                 menus = [m for m in menus if normalize(plan.restaurant) == normalize(m["name"])]
                 if menus and dish_query:
                     yield event("tool", name="get_menu", phase="start", label=TOOL_LABELS["get_menu"])
                     menu = await invoke(session, "get_menu", {"restaurant_id": menus[0]["restaurant_id"],
-                                                           "filters": {**filters, "query": dish_query}})
+                                                           "filters": {**filters, "query": dish_query, "dish_only": True}})
                     caps = [v for v in (profile.budget, cart["constraints"]["max_total"], filters.get("max_total"))
                             if v is not None]
                     menu["dishes"] = [d for d in menu["dishes"] if normalize(dish_query) in normalize(d["name"])
@@ -247,7 +303,11 @@ class Genie:
                 menus = [m for m in menus if m["restaurant_id"] == cart["restaurant_id"]]
             yield event("tool", name="search_restaurants", phase="done", label=f"Found {len(menus)} matching restaurants")
             if not menus:
-                if plan.restaurant:
+                await run_in_threadpool(self.save_draft, uid, ordering_draft)
+                if found["allergen_conflict"]:
+                    detail = "A matching dish contains an ingredient you've excluded. I left it out of your cart."
+                    yield event("denial", code="ALLERGEN_CONFLICT")
+                elif plan.restaurant:
                     detail = f"I couldn’t find an eligible match for {plan.restaurant} in your city."
                 else:
                     detail = "I couldn’t find that with your current city, diet, allergen and budget filters."
@@ -256,6 +316,8 @@ class Genie:
             menu = menus[0]
             dish = menu["dishes"][0]
             if plan.intent == "browse":
+                if constraints:
+                    await run_in_threadpool(self.save_draft, uid, ordering_draft)
                 names = [f"{m['dishes'][0]['name']} from {m['name']} (₹{m['dishes'][0]['price']}, "
                          f"{m['dishes'][0]['eta_minutes']} min)" for m in menus[:3]]
                 yield event("message", text="\n".join(names), decision="browse")
@@ -263,7 +325,10 @@ class Genie:
             edit.update(dish_id=dish["dish_id"], quantity=plan.filters.quantity)
 
         yield event("tool", name="add_to_cart", phase="start", label=TOOL_LABELS["add_to_cart"])
+        await run_in_threadpool(self.save_draft, uid, ordering_draft)
         updated = await invoke(session, "add_to_cart", edit)
+        if plan.intent != "remove":
+            await run_in_threadpool(self.save_draft, uid, None)
         yield event("tool", name="add_to_cart", phase="done", label=TOOL_LABELS["add_to_cart"])
         yield event("cart", cart=updated)
         if updated["items"] and not updated["blockers"]:
@@ -286,6 +351,11 @@ class Genie:
         yield await self.remember_quote(uid, quote)
         yield event("message", text=f"Review the ₹{quote['cart']['total']:,} order above. Should I place it?",
                     decision="preview")
+
+
+def transaction_draft(plan):
+    limits = plan.filters.model_dump(include=set(Exclusions.model_fields))
+    return Plan(intent="clarify", filters=Filters(**limits), awaiting_allergen=plan.awaiting_allergen)
 
 
 def add_chat_routes(app, db, identify, mcp_url, transport, interpreter):

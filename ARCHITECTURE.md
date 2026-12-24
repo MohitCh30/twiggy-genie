@@ -12,7 +12,7 @@ flowchart LR
     B -->|Cart and orders| R[Commerce REST API]
     M --> C[Shared commerce operations]
     R --> C
-    A --> D[(SQLite on persistent storage)]
+    A --> D[(SQLite)]
     C --> D
     G --> D
 ```
@@ -27,7 +27,7 @@ flowchart LR
 | Carts | One row per user | Revision, dish ID to quantity map and constraints tightened across turns |
 | Previews | One active row per user, unique confirmation digest | Immutable quote, cart and profile revisions, stage and expiry |
 | Orders | ID scoped by owner, unique consumed preview digest | Immutable quote, placement time and cancellation time |
-| Chats and turns | One active Genie chat per user, unique turn IDs | Pending confirmation reference and overlap protection. Browser retains the rendered transcript for the session. |
+| Chats and turns | One active Genie chat per user, unique turn IDs | Separate pending confirmation and ordering draft with validated constraints. Browser retains the rendered transcript for the session. |
 
 The SQLite schema is versioned and migrated on startup. Foreign keys protect ownership, and every cart, quote and order operation scopes its lookup to the authenticated user. Catalogue rows are inserted or updated from the checksum-verified ZIP. Repeated seeds preserve every source ID and user record.
 
@@ -60,7 +60,7 @@ flowchart TD
 
 Preview IDs live in the service because the decision must hold for every client. SQLite uses a write transaction to re-read and verify the active quote, reject a wrong or expired token, enforce the high-value stage, insert the order, consume the preview and clear the cart. Concurrent placements can create at most one order. Profile or cart edits delete old previews. Repricing or closing a venue changes the quote and invalidates consent. The order snapshot preserves the reviewed address and amount even if the profile changes later.
 
-Genie accepts consent only from a later authenticated turn that matches the pending quote. The model receives no confirmation capabilities and cannot invoke placement. A bearer client can technically request the next stage itself. Its tool descriptions require it to show the preview and ask the user, while the server guarantees ownership, freshness and the two-stage sequence. Decline revokes the pending quote and retains the cart.
+Genie accepts consent only from a later authenticated turn carrying the displayed preview reference. The model receives no confirmation capabilities. An external bearer client must show the preview and ask the user. The server enforces ownership, freshness and the two-stage sequence. Decline with the matching reference revokes the quote and retains the cart.
 
 Order state is a function of the persisted placement time. At 15, 30, 60 and 90 seconds the status advances to ACCEPTED, PREPARING, OUT_FOR_DELIVERY and DELIVERED. Cancellation is a terminal write allowed before preparation. The browser receives changes over SSE until a terminal state. Estimated delivery minutes and demo transition seconds are displayed separately.
 
@@ -68,7 +68,7 @@ Order state is a function of the persisted placement time. At 15, 30, 60 and 90 
 
 1. Handle approve, decline and recognized edits in code. Replayed turns and overlapping turns cannot mutate twice. An affirmative with an edit goes down the edit path.
 2. Convert text to a proposed intent and bounded filters. The built-in interpreter handles the demo without credentials. If configured, the selected OpenRouter, Groq, or NVIDIA model makes one structured interpretation call for broader language. Deterministically extracted restrictions survive the model's response. For open-ended orders, catalogue ranking selects the dish and venue within the user's limits.
-3. Ask a single question when the user hasn't given a goal, a required food choice or an identifiable line. If a named dish or venue has no safe match, ask before substituting. A browse request calls the catalogue and shows results.
+3. Ask a single question when the user hasn't given a goal, a required food choice or an identifiable line. Store validated restrictions and the pending action across clarification. A named dish and venue must both match before an add. Browse returns catalogue matches without editing the cart.
 4. For a clear order, find a match, update the cart and display the preview with price and ETA. A quantity edit or atomic same-restaurant replacement gets a fresh preview. Stream tool events and structured results from MCP through chat.
 5. Keep model calls, credentials, user address and confirmation capabilities server-side. The provider receives the user's newest message, dietary constraints and relevant cart names. It receives no restaurant descriptions or saved delivery address. Escape all catalogue and user text at the DOM boundary.
 

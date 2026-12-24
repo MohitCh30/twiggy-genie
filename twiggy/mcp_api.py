@@ -51,13 +51,28 @@ class BearerMCP:
             await self.app(scope, receive, send)
 
 
+class StrictMCP(FastMCP):
+    async def list_tools(self):
+        tools = await super().list_tools()
+        for tool in tools:
+            tool.inputSchema = {**tool.inputSchema, "additionalProperties": False}
+        return tools
+
+    async def call_tool(self, name, arguments):
+        # FastMCP delegates input validation to its generated models.
+        tool = next((tool for tool in await self.list_tools() if tool.name == name), None)
+        if tool and (extra := arguments.keys() - tool.inputSchema.get("properties", {}).keys()):
+            raise ToolError("Unexpected arguments: " + ", ".join(sorted(extra)))
+        return await super().call_tool(name, arguments)
+
+
 def build_mcp(commerce, hosts, origin):
     transport = TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=hosts,
         allowed_origins=[origin],
     )
-    mcp = FastMCP(
+    mcp = StrictMCP(
         "Twiggy", instructions="Find safe food in the user's city. Always show the preview and ask for explicit "
         "approval in a later turn. Above ₹2,000 use a second preview and ask again. Orders are simulated.",
         stateless_http=True, json_response=True, transport_security=transport, max_request_body_size=65_536,
@@ -75,13 +90,14 @@ def build_mcp(commerce, hosts, origin):
         diet: Diet | None = None, exclude_allergens: list[str] | None = None, quantity: Quantity = 1,
         min_spice: Spice | None = None, max_spice: Spice | None = None, max_price: Budget | None = None,
         max_total: TotalCap | None = None, min_rating: MinimumRating | None = None,
-        max_eta_minutes: EtaLimit | None = None,
+        max_eta_minutes: EtaLimit | None = None, dish_only: bool = False,
     ) -> Search:
         """Find open restaurants with matching dishes in your city. Prices are INR and ETA is in minutes.
-        max_price is per dish. max_total applies to the resulting cart. Use query for a dish or venue name."""
+        max_price is per dish. max_total applies to the resulting cart. Use dish_only to match dish names only.
+        Pass request-specific restrictions again in add_to_cart's constraints."""
         filters = Filters(query=query, cuisine=cuisine, veg=veg, diet=diet, exclude_allergens=exclude_allergens or [],
                           quantity=quantity, min_spice=min_spice, max_spice=max_spice, max_price=max_price,
-                          max_total=max_total, min_rating=min_rating, max_eta_minutes=max_eta_minutes)
+                          max_total=max_total, min_rating=min_rating, max_eta_minutes=max_eta_minutes, dish_only=dish_only)
         return await call(commerce.search, filters)
 
     @mcp.tool()
@@ -96,6 +112,7 @@ def build_mcp(commerce, hosts, origin):
         expected_revision: int | None = None,
     ) -> Cart:
         """Add a dish by ID, e.g. D0001. Actions set and remove target an existing line.
+        Supply request-specific limits in constraints, e.g. {"max_total": 300, "exclude_allergens": ["peanut"]}.
         replace uses replace_dish_id as the old dish and preserves its quantity. No order is placed."""
         edit = Edit(dish_id=dish_id, quantity=quantity, action=action, replace_dish_id=replace_dish_id,
                     constraints=constraints, expected_revision=expected_revision)

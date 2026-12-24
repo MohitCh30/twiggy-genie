@@ -59,6 +59,7 @@ class Exclusions(Model):
 
 class Filters(Exclusions):
     query: QueryText | None = None
+    dish_only: bool = False
     cuisine: QueryText | None = None
     veg: bool | None = None
     quantity: Quantity = 1
@@ -169,6 +170,7 @@ class Menu(Model):
 
 class Search(Model):
     restaurants: list[Menu]
+    allergen_conflict: bool = False
 
 
 class CartItem(Dish):

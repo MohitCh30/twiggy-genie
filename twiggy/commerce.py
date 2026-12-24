@@ -136,19 +136,30 @@ class Commerce:
                     and (filters.min_rating is None or r.rating >= filters.min_rating)
                 ]
             menus = []
+            allergen_conflict = False
             for restaurant in restaurants:
                 travel = travel_minutes(*at, restaurant)
-                target = contains(restaurant.name, filters.query) or contains(restaurant.cuisine, filters.query)
+                target = not filters.dish_only and (
+                    contains(restaurant.name, filters.query) or contains(restaurant.cuisine, filters.query)
+                )
                 dishes = []
+                if restaurant_id is not None and (
+                    not contains(restaurant.cuisine, filters.cuisine)
+                    or (filters.min_rating is not None and restaurant.rating < filters.min_rating)
+                ):
+                    return menu_view(restaurant, dishes)
                 for row in tx.execute("SELECT data FROM dishes WHERE restaurant_id=?", (restaurant.id,)):
                     dish = DishSeed.model_validate_json(row[0])
-                    if eligibility(profile, constraints, dish):
+                    if not target and not contains(dish.name, filters.query):
+                        continue
+                    denial = eligibility(profile, constraints, dish)
+                    if denial:
+                        if filters.dish_only and filters.query and denial == "ALLERGEN_CONFLICT":
+                            allergen_conflict = True
                         continue
                     if filters.veg is True and dish.veg_type != "veg":
                         continue
                     if filters.veg is False and dish.veg_type == "veg":
-                        continue
-                    if not target and not contains(dish.name, filters.query):
                         continue
                     if filters.max_price is not None and dish.price > filters.max_price:
                         continue
@@ -168,7 +179,7 @@ class Commerce:
             if restaurant_id is not None:
                 return menus[0]
             menus.sort(key=lambda m: (*ranking(m.dishes[0]), m.restaurant_id))
-            return Search(restaurants=menus[:20])
+            return Search(restaurants=menus[:20], allergen_conflict=allergen_conflict and not menus)
 
     @staticmethod
     def cart_state(tx, uid):

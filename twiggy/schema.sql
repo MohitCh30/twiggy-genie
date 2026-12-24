@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS orders (
 CREATE INDEX IF NOT EXISTS orders_owner ON orders(user_id, placed_at DESC);
 CREATE TABLE IF NOT EXISTS chats (
     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    pending TEXT, shown_at REAL, active_turn TEXT, active_until REAL
+    pending TEXT, shown_at REAL, active_turn TEXT, active_until REAL, draft TEXT
 );
 CREATE TABLE IF NOT EXISTS turns (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

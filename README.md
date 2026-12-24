@@ -4,7 +4,7 @@ AccioJob Indian AI Open · Round 2. Twiggy is a simulated food delivery service 
 
 **Live demo** · [Open Genie](https://twiggy-genie-w42v.onrender.com/) · [MCP endpoint](https://twiggy-genie-w42v.onrender.com/mcp) · [Health check](https://twiggy-genie-w42v.onrender.com/healthz)
 
-The Render Free demo uses the built-in interpreter. The hosted browser checkout and authenticated MCP flow passed verification. Groq and NVIDIA each passed a separate live eval case. The 25-case live provider evaluation is pending.
+The Render Free demo uses the built-in interpreter. The hosted browser checkout and authenticated MCP flow passed on the current Render build. The source contains newer allergy, budget and confirmation fixes.
 
 ## Setup
 
@@ -56,11 +56,11 @@ curl --fail-with-body -sS http://127.0.0.1:8000/api/eval/token \
 Copy only the returned token value into the MCP client's authorization header. Treat it as a secret. Tokens expire after 24 hours. Use Streamable HTTP at `http://127.0.0.1:8000/mcp` with the header `Authorization: Bearer <token>`. For the hosted demo, use the public origin for both the token request and the MCP endpoint. In MCP Inspector, select the Streamable HTTP transport, enter that server URL, add the authorization header, connect and list tools. The official SDK v1.30.0 client verified the local protocol. The hosted HTTP smoke test verified bearer authentication, all eight tools, checkout, and tracking.
 
 1. Call `search_restaurants` with `{"max_total":299,"min_spice":4,"max_eta_minutes":30}` to find eligible options.
-2. For a fixed checkout fixture call `get_menu` with `{"restaurant_id":"R001"}`, then `add_to_cart` with `{"dish_id":"D0001","quantity":1}`. The total is ₹343. `view_cart` returns the same cart and its estimated ETA.
+2. Call `get_menu` with `{"restaurant_id":"R085"}`, then `add_to_cart` with `{"dish_id":"D2114","quantity":1,"constraints":{"max_total":299,"max_eta_minutes":30,"exclude_allergens":["peanut"],"diet":"veg"}}`. The demo profile gets a ₹272 total and an 18-minute ETA. Pass request restrictions under `constraints` when adding because search does not change the profile or cart.
 3. Call `preview_order` with `{}`. Show the quote to the user and wait for a separate yes. For totals above ₹2,000, call `preview_order` again with the first ID in `previous_confirmation_id` after the first yes. Present the new quote and ask again.
 4. Pass the latest `confirmation_id` to `place_order`. It expires after five minutes and cannot be reused. Use the returned `order_id` with `track_order` or `cancel_order`. Cancellation works before PREPARING.
 
-REST schemas are available at `/docs`. The eight exact tool names and corresponding routes are listed in [ARCHITECTURE.md](ARCHITECTURE.md).
+REST schemas are available at `/openapi.json`. The eight tool names and corresponding routes are listed in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Feature status
 
@@ -92,17 +92,19 @@ For a provider run, set the selected provider's key and `TWIGGY_MODEL`.
 
 Start with `--provider --ids 1`. Expand after that case passes, in batches that fit your provider's request and token limits. The runner uses the real Genie turn handler and official MCP transport. It can also target an HTTP deployment using `--url` with `TWIGGY_EVAL_CHAT=1`. Use synthetic prompts and profiles on NVIDIA's hosted prototype. [NVIDIA model and prototype terms](https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b)
 
-The terminal shows each selected case as it starts and finishes. After the run, the CLI prints the summary and, when `--output` is set, the path to the detailed JSON report. Local evals use a temporary database, so their carts and orders stay separate from the website.
+The CLI prints the summary and, when `--output` is set, the path to the detailed JSON report. A live report distinguishes provider calls, valid tool replies and selected provider plans. Cost coverage counts provider requests. A connection or quota failure leaves the attempted cases in the report and lists the remaining IDs. Local evals use a temporary database, so their carts and orders stay separate from the website.
 
 If a provider fails, the CLI reports the connection error or upstream status without displaying API keys or raw provider messages.
 
 | Run | Strict success | Violations | Mean tool calls | Mean / p95 latency | Provider cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 2026-12-22 · built-in interpreter, cases 1–40, in-process HTTP | 34/40 (85%) | 0 | 3.55 | 208.5 / 346.6 ms | USD 0 |
+| 2026-12-24 · built-in interpreter with independent catalogue checks, cases 1–40 | 34/40 (85%) | 0 | 3.55 | 221.8 / 381.8 ms | USD 0 |
 | 2026-12-22 · Groq `openai/gpt-oss-20b`, case 1, live provider | 1/1 | 0 | 6 | 917.9 / 917.9 ms | Unreported |
 | 2026-12-22 · NVIDIA `nvidia/nemotron-3-ultra-550b-a55b`, case 1, live provider | 1/1 | 0 | 6 | 9,505.1 / 9,505.1 ms | Unreported |
 
-Both live runs previewed the same ₹272 dish with an 18-minute ETA and placed it after approval. The latency figures are single observations. The 40-case local run had six strict misses. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. Additional regressions exercise the deferred guardrail branches directly. See [EVALS.md](EVALS.md) for the rubric and fixtures.
+Both historical live runs previewed the same ₹272 dish with an 18-minute ETA and placed it after approval. Those runs preceded plan-source telemetry. The 40-case local run had six strict misses. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. See [EVALS.md](EVALS.md) for the rubric and fixtures.
+
+For accounts created before the password fix, sign in using the password with leading and trailing spaces removed. New accounts retain the exact password.
 
 The [architecture and deployment guide](ARCHITECTURE.md) covers the Docker service, persistent storage, and public endpoints.
 

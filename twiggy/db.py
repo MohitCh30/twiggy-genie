@@ -70,13 +70,16 @@ class Database:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.transaction(write=True) as tx:
             version = tx.execute("PRAGMA user_version").fetchone()[0]
-            if version > 1:
+            if version > 2:
                 raise RuntimeError("Database schema is newer than this application.")
             if version == 0:
                 for sql in Path(__file__).with_name("schema.sql").read_text().split(";"):
                     if sql.strip():
                         tx.execute(sql)
-                tx.execute("PRAGMA user_version = 1")
+            if version == 1:
+                tx.execute("ALTER TABLE chats ADD COLUMN draft TEXT")
+            if version < 2:
+                tx.execute("PRAGMA user_version = 2")
         with sqlite3.connect(self.path, timeout=5) as con:
             con.execute("PRAGMA journal_mode = WAL")
         self.dummy_hash = PASSWORDS.hash(secrets.token_urlsafe(32))

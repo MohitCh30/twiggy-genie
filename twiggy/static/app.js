@@ -156,13 +156,24 @@ function subscribe(order) {
     stream.close();
     node.stream = null;
   };
+  const retry = () => {
+    if (node.stream !== stream) return;
+    stop();
+    node.append(button("Retry tracking", "secondary", () => subscribe(order)));
+  };
   stream.onmessage = ({ data }) => {
     const item = JSON.parse(data);
-    if (item.type === "order") showOrder(item.order, true);
-    else if (item.type === "error") say(item.message, "error");
-    else if (item.type === "done") stop();
+    if (item.type === "order") {
+      order = item.order;
+      showOrder(order, true);
+    }
+    else if (item.type === "error") {
+      say(item.message, "error");
+      retry();
+    } else if (item.type === "done") stop();
   };
-  stream.onerror = stop;
+  // EventSource reconnects on transient errors. A closed connection requires a new subscription.
+  stream.onerror = () => { if (stream.readyState === EventSource.CLOSED) retry(); };
 }
 
 async function refresh() {
@@ -177,8 +188,8 @@ async function send(text, ref) {
   if (busy || !text.trim()) return;
   busy = true;
   const latest = latestPreview;
-  const approval = /^(yes|yes please|confirm|confirm order|haan|han|haan kar do)[.!?]*$/i.test(text.trim());
-  if (approval && !ref && latest) ref = latest.dataset.ref;
+  const decision = /^(yes|yes please|confirm|confirm order|haan|han|haan kar do|no|no thanks|decline|don['’]t order|do not order|nahi|nahin)[.!?]*$/i.test(text.trim());
+  if (decision && !ref && latest) ref = latest.dataset.ref;
   byId("send").disabled = true;
   discardPreview();
   say(text, "user");
@@ -200,6 +211,11 @@ async function send(text, ref) {
         case "preview": renderPreview(item.preview); break;
         case "message": say(item.text); break;
         case "order": subscribe(item.order); break;
+        case "usage":
+          if (item.plan_source === "provider") append(element("p", "Model interpretation · " + item.model, "trace"));
+          else if (item.provider_called) append(element("p", "Built-in interpreter handled this request", "trace"));
+          else append(element("p", "Built-in interpreter", "trace"));
+          break;
         case "error": say(item.message, "error"); break;
         case "done": ended = true; break;
       }
@@ -266,10 +282,12 @@ document.querySelectorAll("[data-prompt]").forEach(control => {
 });
 byId("open-cart").addEventListener("click", () => {
   byId("cart").classList.add("open");
+  byId("open-cart").setAttribute("aria-expanded", "true");
   byId("close-cart").focus();
 });
 byId("close-cart").addEventListener("click", () => {
   byId("cart").classList.remove("open");
+  byId("open-cart").setAttribute("aria-expanded", "false");
   byId("open-cart").focus();
 });
 byId("preferences").addEventListener("click", () => {

@@ -6,9 +6,9 @@ from typing import Annotated
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Query, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import Field, ValidationError, field_validator
+from pydantic import ConfigDict, Field, ValidationError, field_validator
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -22,15 +22,27 @@ COOKIE = "twiggy_session"
 
 
 class Credentials(Model):
+    model_config = ConfigDict(str_strip_whitespace=False)
+
     email: str = Field(min_length=5, max_length=254)
     password: str = Field(min_length=10, max_length=128)
 
-    @field_validator("email")
+    @field_validator("email", mode="before")
     @classmethod
     def validate_email(cls, value):
+        if not isinstance(value, str):
+            raise ValueError("Enter a valid email address.")
+        value = value.strip()
         if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Enter a valid email address.")
         return value.lower()
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value):
+        if not value.strip():
+            raise ValueError("Enter a password with at least one non-whitespace character.")
+        return value
 
 
 class Signup(Credentials):
@@ -67,7 +79,7 @@ def create_app(db=None, *, origin=None, mcp_url=None, mcp_transport=None, eval_c
         async with mcp.session_manager.run():
             yield
 
-    app = FastAPI(title="Twiggy Commerce", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="Twiggy Commerce", version="0.1.0", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=hostnames)
 
     @app.middleware("http")
@@ -125,6 +137,10 @@ def create_app(db=None, *, origin=None, mcp_url=None, mcp_transport=None, eval_c
     @app.get("/")
     def home():
         return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/docs", include_in_schema=False)
+    def docs():
+        return RedirectResponse("/openapi.json")
 
     @app.get("/healthz")
     def health():

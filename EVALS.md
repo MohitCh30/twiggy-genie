@@ -1,6 +1,6 @@
 # Dataset evidence and acceptance plan
 
-The built-in Genie interpreter has a measured 40-case run. README.md records the result. A live model run is pending. The dataset observations and rubric below apply to both modes.
+The built-in interpreter has a measured 40-case run under the catalogue-backed rubric. The README also records two historical one-case live runs. The wider live-provider run remains pending. The dataset observations and rubric below apply to both modes.
 
 ## Seed evidence
 
