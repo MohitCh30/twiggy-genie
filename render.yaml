@@ -5,7 +5,15 @@ services:
     branch: main
     plan: free
     region: singapore
-    autoDeployTrigger: "off"
+    autoDeployTrigger: commit
+    buildFilter:
+      paths:
+        - "twiggy/**"
+        - Dockerfile
+        - .dockerignore
+        - requirements.lock
+      ignoredPaths:
+        - twiggy/evaluate.py
     healthCheckPath: /healthz
     envVars:
       - key: PORT

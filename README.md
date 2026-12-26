@@ -4,7 +4,7 @@ AccioJob Indian AI Open · Round 2. Twiggy is a simulated food delivery service 
 
 **[Open the live Genie demo](https://twiggy-genie-w42v.onrender.com/)** · Choose **Try an instant demo** to start without signing up.
 
-The Render Free demo uses the built-in interpreter. On December 27, revision `7a39020` passed browser checkout, allergy and budget regressions, and all eight MCP tool calls on the public service. Demo accounts and orders can reset when the service restarts.
+The Render Free demo uses the built-in interpreter. On December 27, revision `c2e86e3` passed Instant Demo, browser checkout, tracking through delivery, preference memory and all eight MCP tool calls on the public service. Demo accounts and orders can reset when the service restarts.
 
 ## Setup
 
@@ -75,7 +75,7 @@ REST schemas are available at `/openapi.json`. The eight tool names and correspo
 | M5 guardrails | Implemented. Verified direct safety traps, abandoned and stale previews, concurrent checkout, injected catalogue data and two-stage high-value approval. |
 | M6 evals | Ran all 40 supplied intents end to end with the built-in interpreter. The table below separates live Groq and NVIDIA results. |
 | G1 and G3 | Streaming chat events, readable tool trace, responsive live cart and SSE order updates are implemented. The hosted browser demo passed preview and confirmation checks. |
-| G2 preference memory | Verified locally in `1720c09`. Genie remembers complete delivered baskets and checks current eligibility before a repeat. |
+| G2 preference memory | Verified on Render in `c2e86e3`. After delivery, **Preview my usual** restored the basket without placing another order. |
 | Bonus | Hinglish tests cover spice, ETA, peanut exclusion, quantity, budget, approval and decline. Voice, group ordering and contextual recommendations are outside this build. |
 
 ### Try preference memory
