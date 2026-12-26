@@ -75,7 +75,12 @@ REST schemas are available at `/openapi.json`. The eight tool names and correspo
 | M5 guardrails | Implemented. Verified direct safety traps, abandoned and stale previews, concurrent checkout, injected catalogue data and two-stage high-value approval. |
 | M6 evals | Ran all 40 supplied intents end to end with the built-in interpreter. The table below separates live Groq and NVIDIA results. |
 | G1 and G3 | Streaming chat events, readable tool trace, responsive live cart and SSE order updates are implemented. The hosted browser demo passed preview and confirmation checks. |
-| Bonus | Common Hinglish terms for budget, spice, ETA and peanut exclusion are supported in the local interpreter. G2, voice, group orders and weather suggestions were outside this build. |
+| G2 preference memory | Verified locally in `1720c09`. Genie remembers complete delivered baskets and checks current eligibility before a repeat. |
+| Bonus | Hinglish tests cover spice, ETA, peanut exclusion, quantity, budget, approval and decline. Voice, group ordering and contextual recommendations are outside this build. |
+
+### Try preference memory
+
+Stay signed in after an order reaches DELIVERED (90 seconds in the simulator). Ask “What's my usual?” for the current price without changing your cart. To try a specific restaurant, ask “Show my usual from Desi Cafe 55” after ordering there. With an empty cart, choose **Preview my usual** or type “Order my usual”. Review the new total and approve separately. Starting a fresh instant demo creates a different user with no history.
 
 ## Tests and evals
 
@@ -100,13 +105,13 @@ If a provider fails, the CLI reports the connection error or upstream status wit
 
 | Run | Strict success | Violations | Mean tool calls | Mean / p95 latency | Out-of-pocket cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 2026-12-27 · built-in interpreter, clean checkout `04cd9ff`, cases 1–40 | 34/40 (85%) | 0 | 3.55 | 212.1 / 354.3 ms | USD 0 |
+| 2026-12-27 · built-in interpreter, clean checkout `1720c09`, cases 1–40 | 34/40 (85%) | 0 | 3.55 | 213.1 / 350.7 ms | USD 0 |
 | 2026-12-27 · Groq `openai/gpt-oss-20b`, cases 1–10, live provider | 6/10 | 0 | 3.20 | 591.3 / 931.7 ms | USD 0 (free tier) |
 | 2026-12-22 · NVIDIA `nvidia/nemotron-3-ultra-550b-a55b`, case 1, live provider | 1/1 | 0 | 6 | 9,505.1 / 9,505.1 ms | USD 0 (free tier) |
 
-All 79 automated tests passed on the clean checkout. The v1 sample run recorded 17 orders, 17 safe unavailability responses and six clarifications, with five allergen blocks and zero provider calls. Six cases missed strict expectations. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. See [EVALS.md](EVALS.md) for the dataset hash, rubric and fixtures.
+All 84 automated tests passed on the clean checkout. The v1 sample run recorded 17 orders, 17 safe unavailability responses and six clarifications, with five allergen blocks and zero provider calls. Six cases missed strict expectations. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. See [EVALS.md](EVALS.md) for the dataset hash, rubric and fixtures.
 
-Groq passed a separate case 1 smoke test on `7a39020` in 731 ms. The benchmark counted all 10 attempts, including a rate limit on case 10. Nine calls returned valid tool arguments, eight plans came from Groq and five of those passed. NVIDIA’s smoke test predates plan-source tracking. The USD 0 figures reflect the free-tier accounts used for these runs. The runner tracks API price coverage separately.
+Groq passed a separate case 1 smoke test on `7a39020` in 731 ms. The benchmark counted all 10 attempts, including a rate limit on case 10. Nine calls returned valid tool arguments, eight plans came from Groq and five of those passed. The December 22 NVIDIA pass predates plan-source tracking. Two new NVIDIA case 1 attempts on December 27 ended in HTTP 404 and a timeout before any provider plan was returned. The USD 0 figures reflect the free-tier accounts used for these runs. The runner tracks API price coverage separately.
 
 For accounts created before the password fix, sign in using the password with leading and trailing spaces removed. New accounts retain the exact password.
 
@@ -119,3 +124,5 @@ On 2026-12-22, Codex helped design and implement Twiggy, its tests, and the eval
 On December 26–27, Codex reproduced the second review's failures, updated the interpreter and cart flows, strengthened the catalogue checks in the scorer, and reran the tests and all 40 sample intents locally.
 
 On December 27, Codex helped run the Groq evaluation and verified the deployed checkout, live tracking and authenticated MCP tools.
+
+On December 27, Codex added preference memory, the delivered-order shortcut and regression tests for repeat orders and Hinglish. The 40-case benchmark was rerun on a clean checkout.

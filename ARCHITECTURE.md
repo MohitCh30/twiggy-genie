@@ -74,6 +74,12 @@ Order state is a function of the persisted placement time. At 15, 30, 60 and 90 
 4. For a clear order, find a match, update the cart and display the preview with price and ETA. A quantity edit or atomic same-restaurant replacement gets a fresh preview. Stream tool events and structured results from MCP through chat.
 5. Keep model calls, credentials, user address and confirmation capabilities server-side. The provider receives the user's newest message, dietary constraints and relevant cart names. It receives no restaurant descriptions or saved delivery address. Escape all catalogue and user text at the DOM boundary.
 
+### Preference memory
+
+Genie reads at most 20 of the signed-in user's latest delivered orders, filters by current city and any named restaurant, and groups identical dish IDs and quantities. The most frequent basket wins. The latest delivery breaks ties. Cancelled and in-progress orders never qualify. The order snapshots already contain the necessary data, so this adds no independent preference store or model call.
+
+“What's my usual?” checks the current menu and returns a read-only answer. “Order my usual” requires an empty cart. Genie verifies every item and the total, then calls `add_to_cart` with `action="repeat"`, `repeat_order_id`, `expected_revision` and the first line's dish ID and quantity. Commerce verifies ownership, delivery and revision, reconstructs all lines from the receipt, and validates the entire basket in one transaction. A failed check leaves no partial additions. A new preview uses today's price, address and ETA. Each approval is fresh.
+
 ## Trade-offs
 
 | Decision | Practical consequence |
@@ -84,6 +90,12 @@ Order state is a function of the persisted placement time. At 15, 30, 60 and 90 
 | Static responsive web client and SSE | No frontend build or worker queue. The browser uses the same origin. A fresh session restores the cart, pending preview and recent orders. |
 | Local interpreter plus provider option | Demo and tests work at zero provider cost. Free-form phrasing is more limited in local mode. The optional provider widens interpretation and retains deterministic checkout. |
 | One authenticated simulated order per checkout | No payments, service-area geocoding, courier dispatch or real-world allergy assurance. |
+
+### Limits and next steps
+
+- **Interpretation.** Code handles exact cart operations and consent. The optional model proposes one plan from the latest message and limited cart context. Unfamiliar phrasing and requests combining several edits may need another turn. Provider timeouts or rate limits can end that turn. Test recovery on interpretation alone to avoid resending a mutation.
+- **Durability.** The free deployment can lose history, including remembered meals. Durable storage with tested restores is the first production requirement. Multiple replicas also need coordinated writes and rate limits. The current single instance has no demonstrated load or failover capacity.
+- **Group ordering.** Sharing a bearer would grant access to private data and checkout. A feasible design gives guests expiring, revocable invites to contribute items in a separate draft. Only the owner can accept contributions, preview or place the order. Apply guest and owner restrictions, one restaurant and the shared budget, and invalidate consent on every edit. This needs separate membership, isolation and concurrent-edit tests.
 
 ## Required contract
 

@@ -2,7 +2,13 @@
 
 The [README](README.md#tests-and-evals) reports the 40-case built-in benchmark separately from the Groq and NVIDIA runs. Both modes use the same catalogue and sample IDs.
 
-## Verified run · 27 December 2026
+## Preference memory regression run · 27 December 2026
+
+Clean checkout `1720c09` passed 84 tests. The 40 local sample IDs retained the same six strict misses, 34 passes, five allergen blocks and zero observed violations. Mean MCP calls were 3.55, mean latency 213.1 ms, p95 350.7 ms and provider cost USD 0. History and Hinglish tests run separately. They cover full baskets, frequency and tie-breaking, closed restaurants, changed prices and profile limits, cancellations, user isolation, restart, atomic rejection, double consent and the “haan” and “nahi” paths.
+
+The December 27 NVIDIA smoke attempts on `2e9c0f5` failed before a valid plan. One returned HTTP 404 in 699.5 ms. The next timed out in 15,182.7 ms. Both stopped before a larger run.
+
+## Earlier verified run · 27 December 2026
 
 The [README commands](README.md#tests-and-evals) ran against a clean checkout of `04cd9ffe7960385b55f2fa142a0bbff9e1ae57cf` with MCP SDK 1.30.0 and the extracted v1 folder. All 79 tests passed. On the earlier `a0668e3` code the same expanded tests produced 41 failures and 38 passes.
 
