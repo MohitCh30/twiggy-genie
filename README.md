@@ -2,9 +2,9 @@
 
 AccioJob Indian AI Open · Round 2. Twiggy is a simulated food delivery service with a commerce API, a remote MCP server and Genie, its web ordering assistant. Orders have no payment and do not dispatch food.
 
-**Live demo** · [Open Genie](https://twiggy-genie-w42v.onrender.com/) · [MCP endpoint](https://twiggy-genie-w42v.onrender.com/mcp) · [Health check](https://twiggy-genie-w42v.onrender.com/healthz)
+**[Open the live Genie demo](https://twiggy-genie-w42v.onrender.com/)** · Choose **Try an instant demo** to start without signing up.
 
-The Render Free demo uses the built-in interpreter. The last verified deployment (`a0668e3`) passed browser checkout, live tracking and public MCP tests. A later review found that chat could miss a second allergen or a spending cap. The fixes in `04cd9ff` passed locally and still need public verification.
+The Render Free demo uses the built-in interpreter. On December 27, revision `7a39020` passed browser checkout, allergy and budget regressions, and all eight MCP tool calls on the public service. Demo accounts and orders can reset when the service restarts.
 
 ## Setup
 
@@ -47,6 +47,8 @@ Copy [.env.example](.env.example) and fill values locally or in the deployment's
 
 ## MCP client walkthrough
 
+Use `https://twiggy-genie-w42v.onrender.com` as the hosted base URL or `http://127.0.0.1:8000` locally. Append `/api/eval/token` for a new token and `/mcp` for the authenticated client. Opening the MCP route in a regular browser tab returns HTTP 401 because the request lacks a bearer token.
+
 ```bash
 curl --fail-with-body -sS http://127.0.0.1:8000/api/eval/token \
   -H 'Content-Type: application/json' \
@@ -71,7 +73,7 @@ REST schemas are available at `/openapi.json`. The eight tool names and correspo
 | M3 MCP | Implemented. Verified locally with the official client and on the public endpoint over Streamable HTTP. |
 | M4 Genie | Verified clarification, quantity before dish, selection from displayed options, swaps, decline and explicit approval locally. “Start over” drops the draft and revokes the preview. “Empty cart” removes the items. |
 | M5 guardrails | Implemented. Verified direct safety traps, abandoned and stale previews, concurrent checkout, injected catalogue data and two-stage high-value approval. |
-| M6 evals | Ran all 40 supplied cases in local mode and case 1 live on Groq and NVIDIA. The 25-case live run is pending. |
+| M6 evals | Ran all 40 supplied intents end to end with the built-in interpreter. The table below separates live Groq and NVIDIA results. |
 | G1 and G3 | Streaming chat events, readable tool trace, responsive live cart and SSE order updates are implemented. The hosted browser demo passed preview and confirmation checks. |
 | Bonus | Common Hinglish terms for budget, spice, ETA and peanut exclusion are supported in the local interpreter. G2, voice, group orders and weather suggestions were outside this build. |
 
@@ -96,22 +98,24 @@ The CLI prints the summary and, when `--output` is set, the path to the detailed
 
 If a provider fails, the CLI reports the connection error or upstream status without displaying API keys or raw provider messages.
 
-| Run | Strict success | Violations | Mean tool calls | Mean / p95 latency | Provider cost |
+| Run | Strict success | Violations | Mean tool calls | Mean / p95 latency | Out-of-pocket cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 2026-12-27 · built-in interpreter, clean checkout `04cd9ff`, cases 1–40 | 34/40 (85%) | 0 | 3.55 | 212.1 / 354.3 ms | USD 0 |
-| 2026-12-22 · Groq `openai/gpt-oss-20b`, case 1, live provider | 1/1 | 0 | 6 | 917.9 / 917.9 ms | Unreported |
-| 2026-12-22 · NVIDIA `nvidia/nemotron-3-ultra-550b-a55b`, case 1, live provider | 1/1 | 0 | 6 | 9,505.1 / 9,505.1 ms | Unreported |
+| 2026-12-27 · Groq `openai/gpt-oss-20b`, cases 1–10, live provider | 6/10 | 0 | 3.20 | 591.3 / 931.7 ms | USD 0 (free tier) |
+| 2026-12-22 · NVIDIA `nvidia/nemotron-3-ultra-550b-a55b`, case 1, live provider | 1/1 | 0 | 6 | 9,505.1 / 9,505.1 ms | USD 0 (free tier) |
 
 All 79 automated tests passed on the clean checkout. The v1 sample run recorded 17 orders, 17 safe unavailability responses and six clarifications, with five allergen blocks and zero provider calls. Six cases missed strict expectations. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. See [EVALS.md](EVALS.md) for the dataset hash, rubric and fixtures.
 
-Both historical provider runs previewed the same ₹272 dish with an 18-minute ETA and placed it after approval. Those runs preceded plan-source telemetry. The December 26 Groq smoke test stopped at `GROQ_CONNECTION` with one attempted call, zero valid tool replies, zero provider plans, zero strict provider passes and unreported cost (0/1 coverage).
+Groq passed a separate case 1 smoke test on `7a39020` in 731 ms. The benchmark counted all 10 attempts, including a rate limit on case 10. Nine calls returned valid tool arguments, eight plans came from Groq and five of those passed. NVIDIA’s smoke test predates plan-source tracking. The USD 0 figures reflect the free-tier accounts used for these runs. The runner tracks API price coverage separately.
 
 For accounts created before the password fix, sign in using the password with leading and trailing spaces removed. New accounts retain the exact password.
 
-The [architecture and deployment guide](ARCHITECTURE.md) covers the Docker service, persistent storage, and public endpoints.
+The [architecture and deployment guide](ARCHITECTURE.md) covers the Docker service, storage options and public endpoints.
 
 ## AI usage log
 
 On 2026-12-22, Codex helped design and implement Twiggy, its tests, and the eval runner. Context7 supplied current SDK and provider documentation. Verification included the official MCP client, local tests, and the live provider smoke tests above.
 
 On December 26–27, Codex reproduced the second review's failures, updated the interpreter and cart flows, strengthened the catalogue checks in the scorer, and reran the tests and all 40 sample intents locally.
+
+On December 27, Codex helped run the Groq evaluation and verified the deployed checkout, live tracking and authenticated MCP tools.
