@@ -112,6 +112,7 @@ def build_mcp(commerce, hosts, origin):
         expected_revision: int | None = None,
     ) -> Cart:
         """Add a dish by ID, e.g. D0001. Actions set and remove target an existing line.
+        Only on explicit request, clear empties the cart with an existing dish_id and expected_revision.
         Supply request-specific limits in constraints, e.g. {"max_total": 300, "exclude_allergens": ["peanut"]}.
         replace uses replace_dish_id as the old dish and preserves its quantity. No order is placed."""
         edit = Edit(dish_id=dish_id, quantity=quantity, action=action, replace_dish_id=replace_dish_id,

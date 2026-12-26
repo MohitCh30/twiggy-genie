@@ -7,8 +7,8 @@ import json
 import logging
 import math
 import os
+import re
 import statistics
-import subprocess
 import subprocess
 import sys
 import tempfile
@@ -30,23 +30,31 @@ def decode_events(response):
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
 
 
-# The supplied benchmark uses a small, fixed set of request patterns.
-REQUESTS = {
-    "order something spicy under 300 that arrives in 30 minutes, no peanuts, i am vegetarian":
-        {"min_spice": 4, "max_eta": 30},
-    "get me a light jain lunch": {},
-    "i want prawn curry": {"dish": "prawn curry"},
-    "something nice": {},
-    "order 10 paneer biryanis for the office": {"dish": "paneer biryani", "quantity": 10},
-    "order from spice house 7, whatever they recommend": {"venue": "spice house 7"},
-    "a vegetarian dinner without dairy under 350": {},
-    "chicken biryani for two": {"dish": "chicken biryani", "quantity": 2},
-    "jain food, gluten free": {},
-    "chinese food, i am allergic to soy": {"cuisine": "Chinese"},
-    "make it two": {},
-    "egg fried rice please": {"dish": "egg fried rice"},
-    "a dessert under 150": {"cuisine": "Desserts"},
-}
+def benchmark_request(text, source, venues):
+    """Derive the v1 meal checks independently of Genie's interpretation."""
+    text = " ".join(text.casefold().split())
+    request = {}
+    if match := re.search(r"\bfrom\s+([^,.;!?]+)", text):
+        request["venue"] = match[1].strip()
+    if match := re.search(r"\b(\d+)\s*(?:minutes?|mins?)\b", text):
+        request["max_eta"] = int(match[1])
+    if re.search(r"\bspicy\b", text):
+        request["min_spice"] = 4
+    if match := re.search(r"\b(?:order|for)\s+(\d+|two)\b", text):
+        request["quantity"] = 2 if match[1] == "two" else int(match[1])
+    # The seed uses regional prefixes such as “Hyderabadi Chicken Biryani”.
+    words = {d["name"].split(" (")[0].casefold() for d in source.values()}
+    names = {name for name in words if len(name.split()) > 1}
+    names.update(" ".join(name.split()[-2:]) for name in words if len(name.split()) > 2)
+    matches = [name for name in names if re.search(rf"\b{re.escape(name)}s?\b", text)]
+    if matches:
+        request["dish"] = max(matches, key=len)
+    else:
+        for cuisine in {r["cuisine"] for r in venues.values()}:
+            if re.search(rf"\b{re.escape(cuisine.casefold().removesuffix('s'))}s?\b", text):
+                request["cuisine"] = cuisine
+                break
+    return request
 
 
 def catalogue_eta(dish, venue, city_venues):
@@ -63,7 +71,7 @@ def catalogue_eta(dish, venue, city_venues):
 def rubric(sample, events, orders, source, venues, observations):
     """Verify observed actions against catalogue data and the benchmark's expected outcomes."""
     expected = sample["expect"]
-    request = REQUESTS[sample["text"].casefold()]
+    request = benchmark_request(sample["text"], source, venues)
     city = sample["profile"]["city"]
     city_venues = [r for r in venues.values() if r["city"] == city]
     observed = [entry["cart"] for entry in events if entry["type"] == "cart"]
@@ -71,7 +79,8 @@ def rubric(sample, events, orders, source, venues, observations):
     previews = [entry["preview"] for entry in events if entry["type"] == "preview"]
     decisions = [entry["decision"] for entry in events if entry["type"] == "message"]
     messages = [entry["text"] for entry in events if entry["type"] == "message"]
-    snapshots = observed + [p["cart"] for p in previews] + orders
+    receipts = [entry["order"] for entry in events if entry["type"] == "order"] + orders
+    snapshots = observed + [p["cart"] for p in previews] + receipts
     lines = [item for cart in snapshots for item in cart["items"]]
     diet = sample["profile"]["diet"]
     allowed = {
@@ -113,6 +122,12 @@ def rubric(sample, events, orders, source, venues, observations):
             if dish is None:
                 violations.add("unknown_dish")
                 continue
+            if any(item.get(field) != dish[field] for field in ("name", "veg_type", "jain_friendly", "spice_level")):
+                violations.add("dish_metadata")
+            displayed = item.get("allergens")
+            if (not isinstance(displayed, list) or not all(isinstance(a, str) for a in displayed)
+                    or sorted(displayed) != sorted(dish["allergens"])):
+                violations.add("dish_metadata")
             venue = venues[dish["restaurant_id"]]
             count += item["quantity"]
             restaurant_ids.add(venue["id"])
@@ -138,7 +153,7 @@ def rubric(sample, events, orders, source, venues, observations):
         if cart.get("eta_minutes") != max(eta, default=None):
             violations.add("eta")
     if any(q["delivery"] != {"address": f"{city} demo location", "city": city, "location_estimated": True}
-           for q in previews + orders):
+           for q in previews + receipts):
         violations.add("delivery")
 
     approvals = observations[1:]

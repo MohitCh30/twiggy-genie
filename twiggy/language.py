@@ -25,18 +25,23 @@ ALLERGY_WORDS = "|".join(map(re.escape, KNOWN_ALLERGY_WORDS))
 ALLERGY_TERM = re.compile(rf"\b({ALLERGY_WORDS})\b")
 NUM = r"(?:-?\d+(?:\.\d+)?|" + "|".join(WORDS) + r")"
 AMOUNT = r"\d+(?:,\d{3})*(?:\.\d+)?"
-CURRENCY = r"(?:₹|rs\.?\s*|inr\s*)"
+CURRENCY = r"(?:₹|\b(?:rs\.?|inr)\s*)"
+SPENDING = r"(?:(?:my\s+)?budget(?:\s+(?:of|is))?|(?:i can (?:only )?)?spend(?: only)?)"
 BUDGET = re.compile(
-    rf"\b(under|below|less than|at most|maximum|max|up to|within|budget(?:\s+(?:of|is))?)\s*[:=]?\s*"
-    rf"{CURRENCY}?\s*({AMOUNT})(?!\d|[.,]\d)|"
-    rf"{CURRENCY}?\s*({AMOUNT})\s*(ke andar|se kam|or less|or below)\b"
+    rf"\b(?:(?:{SPENDING}\s+)?(?:(?P<strict>under|below|less than)|at most|maximum|max|no more than|up to|within)"
+    rf"|{SPENDING})"
+    rf"\s*[:=]?\s*{CURRENCY}?\s*(?P<amount>{AMOUNT})(?!\w|[.,]\d|-)(?:\s+rupees?)?|"
+    rf"(?<![\w.]){CURRENCY}?\s*(?P<suffix_amount>{AMOUNT})(?:\s+rupees?)?"
+    rf"\s*(?P<suffix>ke andar|se kam|or less|or below|max(?:imum)?|at most)\b"
 )
-ETA = re.compile(r"\b(?:(?:(?:that|which)\s+)?(?:arriv(?:es?|ing)|deliver(?:ed|y)?)\s+)?(?:(?:under|within|in|at most|up to)\s+)?"
+MONEY_HINT = re.compile(r"₹|\b(?:budget|spend|rs|inr|rupees?|under|below|less than|at most|up to|maximum|max)\b")
+BUDGET_REPLY = re.compile(rf"{CURRENCY}?\s*{AMOUNT}(?:\s+rupees?)?")
+ETA = re.compile(r"\b(?:(?:(?:that|which)\s+)?(?:arriv(?:es?|ing)|deliver(?:ed|y)?)\s+)?(?:(?:under|within|in|at most|up to|less than)\s+)?"
                  r"(\d+)\s*(?:minutes?|mins?|min)\b(?:\s+max\b)?")
-ALLERGY_CLAUSE = re.compile(r"\b(?:no|without|except|avoid|allergic to|allergy to|allergies to)\s+([^.;!?]+)")
+ALLERGY_CLAUSE = re.compile(r"\b(?:no|without|except|avoid|allergic to|allergy to|allergies to)\s+")
 ALLERGY_SUFFIX = re.compile(rf"\b({ALLERGY_WORDS})(?:[- ]free\b| allerg(?:y|ies)\b| nahi\b)")
-NEW_CLAUSE = re.compile(r"(?:^|[,\s])(?:under|below|at most|up to|within|my budget|budget|maximum|"
-                        r"i am|i'm|please|arrives?|deliver(?:y)?|for|that|and i|vegetarian|veg)(?:\b|$)")
+NEW_CLAUSE = re.compile(r"[.;!?]|(?:^|[,\s])(?:i am|i'm|please|arrives?|deliver(?:y)?|for|that|"
+                        r"and i|vegetarian|veg|jain|eggetarian|order|get me|i want|show me)\b")
 DIET_ORDER = ("jain", "veg", "eggetarian", "nonveg")
 BROWSE = r"\b(?:recommend|suggest|show|find|options|what|available|do you have)\b"
 APPROVALS = {"yes", "yes please", "confirm", "confirm order", "haan", "han", "haan kar do"}
@@ -57,6 +62,7 @@ class Plan(Model):
     question: str | None = Field(None, max_length=240)
     unsafe_unknown: bool = False
     awaiting_allergen: bool = False
+    awaiting_budget: bool = False
 
 
 def normalize(text):
@@ -73,18 +79,43 @@ def merge_limits(filters, previous):
 
 
 def number(value):
-    return WORDS[value] if value in WORDS else int(value) if re.fullmatch(r"-?\d{1,6}", value) else 0
+    if value in WORDS:
+        return WORDS[value]
+    return int(value) if re.fullmatch(r"\d{1,3}", value) else 0
+
+
+def dish_query(text):
+    text = re.sub(r"\b(?:the|a|an)\b", " ", text)
+    text = re.sub(r"\b(biryani|dosa|idli)s\b", r"\1", text)
+    return " ".join(text.strip(" .!?-").split())[:140]
+
+
+def ingredient_list(phrase):
+    found = []
+    unknown = False
+    for part in re.split(r"(?:\s+|,\s*)(?:and|or)\s+|[,/]", phrase):
+        term = part.strip()
+        if suffix := ALLERGY_SUFFIX.fullmatch(term):
+            term = suffix[1]
+        term = term.replace("-", " ").replace("_", " ")
+        if term in KNOWN_ALLERGY_WORDS:
+            found.append(term)
+        elif term:
+            unknown = True
+    return allergens(found), unknown or not found
 
 
 def restrictions(text):
     filters = {}
-    eta = [max(1, min(300, int(m[1]))) for m in ETA.finditer(text)]
+    eta = [min(300, int(m[1]) - int(bool(re.search(r"\b(?:under|less than)\b", m[0]))))
+           for m in ETA.finditer(text)]
     if eta:
-        filters["max_eta_minutes"] = min(eta)
+        filters["max_eta_minutes"] = max(1, min(eta))
     caps = []
-    for match in BUDGET.finditer(ETA.sub(" ", text)):
-        amount = Decimal((match[2] or match[3]).replace(",", ""))
-        strict = match[1] in {"under", "below", "less than"} or match[4] in {"ke andar", "se kam"}
+    without_times = ETA.sub(" ", text)
+    for match in BUDGET.finditer(without_times):
+        amount = Decimal((match["amount"] or match["suffix_amount"]).replace(",", ""))
+        strict = bool(match["strict"]) or match["suffix"] in {"ke andar", "se kam"}
         caps.append(max(0, min(100_000, int(amount) - int(strict and amount == int(amount)))))
     if caps:
         filters["max_total"] = min(caps)
@@ -99,45 +130,60 @@ def restrictions(text):
     if re.search(r"\b(?:mild|not spicy|no spice)\b", text):
         filters["max_spice"] = 2
 
+    clean = BUDGET.sub(" ", without_times)
     found = []
     unknown = False
-    for match in ALLERGY_CLAUSE.finditer(text):
-        phrase = NEW_CLAUSE.split(match[1], maxsplit=1)[0].strip(" ,")
+    # Each marker starts a new scope, even after a price, time or diet clause.
+    clauses = ALLERGY_CLAUSE.split(clean)
+    for clause in clauses[1:]:
+        phrase = NEW_CLAUSE.split(clause, maxsplit=1)[0].strip(" ,")
+        phrase = re.sub(r"\s+(?:and|or)$", "", phrase)
         if phrase in {"spicy", "spice", "thanks"}:
             continue
-        parts = re.split(r"(?:\s+|,\s*)(?:and|or)\s+|[,/]", phrase)
-        for part in parts:
-            term = part.strip().replace("-", " ")
-            if term in KNOWN_ALLERGY_WORDS:
-                found.append(term)
-            elif term:
-                unknown = True
-    rest = ALLERGY_CLAUSE.sub(" ", text)
+        ingredients, unresolved = ingredient_list(phrase)
+        found.extend(ingredients)
+        unknown |= unresolved
+    rest = ALLERGY_CLAUSE.sub(" ", clean)
     for match in ALLERGY_SUFFIX.finditer(rest):
         found.append(match[1])
-        if re.search(r"[,/]|\b(?:and|or)\s*$", rest[:match.start()].rsplit(".", 1)[-1]) and "allerg" in match[0]:
-            unknown = True
+        before = rest[:match.start()].rsplit(".", 1)[-1]
+        if "allerg" in match[0] or re.search(r"\b(?:and|or)\s*$|/\s*$", before):
+            parts = re.split(r"[,/]|\b(?:and|or)\b", before)
+            for part in reversed(parts[:-1]):
+                term = part.strip().replace("-", " ")
+                if term in KNOWN_ALLERGY_WORDS:
+                    found.append(term)
+                elif ALLERGY_SUFFIX.fullmatch(part.strip()):
+                    break
+                elif re.search(r"\b(?:order|want|get|show|please|suggest)\b", term):
+                    break
+                elif term:
+                    unknown = True
     if re.search(r"\b(?:allerg\w*|intoleran\w*|\w+-free)\b", ALLERGY_SUFFIX.sub(" ", rest)):
         unknown = True
     filters["exclude_allergens"] = allergens(found)
-    return filters, unknown
+    return filters, unknown, clean
 
 
 def local_plan(message):
     text = normalize(message)
-    filters, unknown = restrictions(text)
+    filters, unknown, clean = restrictions(text)
     conflicting_spice = filters.get("min_spice", 0) > filters.get("max_spice", 5)
     if conflicting_spice:
         filters.pop("min_spice")
         filters.pop("max_spice")
     if unknown:
         return Plan(intent="clarify", unsafe_unknown=True, awaiting_allergen=True,
+                    awaiting_budget=bool(MONEY_HINT.search(clean)),
                     question="Which ingredients should I exclude?", filters=Filters(**filters))
+    if MONEY_HINT.search(clean):
+        return Plan(intent="clarify", unsafe_unknown=True, awaiting_budget=True,
+                    question="What is your maximum total in rupees?", filters=Filters(**filters))
     if conflicting_spice:
         return Plan(intent="clarify", unsafe_unknown=True, question="Would you like mild or spicy food?",
                     filters=Filters(**filters))
-    if re.search(r"\bbudget\b", text) and "max_total" not in filters:
-        return Plan(intent="clarify", unsafe_unknown=True, question="What is your maximum total in rupees?",
+    if re.search(r"(?<!\w)\d+\s*[./]\s*\d+", clean):
+        return Plan(intent="clarify", unsafe_unknown=True, question="How many whole servings would you like?",
                     filters=Filters(**filters))
     if re.search(r"\b(?:don't|do not|never|not to)\s+(?:order|cancel|add|remove|replace|swap)\b", text):
         return Plan(intent="clarify", unsafe_unknown=True, question="What would you like me to do with your cart?")
@@ -146,7 +192,6 @@ def local_plan(message):
     if re.search(r"^(?:please\s+|i want to\s+)?cancel\s+(?:(?:my|the|this)\s+)?order\b", text):
         return Plan(intent="cancel", target=order_reference(text))
 
-    clean = BUDGET.sub(" ", ETA.sub(" ", text))
     match = re.search(rf"\b(?:make it|set (?:it|quantity) to|change (?:it|quantity) to)\s+({NUM})\b", clean)
     if match:
         if not 1 <= number(match[1]) <= 100:
@@ -159,8 +204,11 @@ def local_plan(message):
     if match:
         milder = "less spicy" in match[2] or "milder" in match[2]
         if not milder and not re.match(r"something\b", match[2]):
-            filters["query"] = match[2].strip(" .!?")[:140]
-        return Plan(intent="replace", target=match[1][:140], milder=milder, filters=Filters(**filters))
+            query = dish_query(match[2])
+            if not query:
+                return Plan(intent="clarify", question="What would you like instead?", filters=Filters(**filters))
+            filters["query"] = query
+        return Plan(intent="replace", target=dish_query(match[1]), milder=milder, filters=Filters(**filters))
 
     match = re.search(r"\bremove\s+(?:the\s+)?(.+)", text)
     if match:
@@ -169,6 +217,8 @@ def local_plan(message):
     venue = re.search(r"\bfrom\s+([^,.;!?]+?)(?=[,.;!?]|\b(?:without|please)\b|$)", clean)
     restaurant = venue[1].strip()[:140] if venue else None
     query = clean.split(" from ", 1)[0]
+    if request := re.search(r"[,;.!?]\s*(?:please\s+)?(?:order|get me|i want|show me)\b", query):
+        query = query[request.end():]
     query = re.sub(r"^(?:i am|i'm)\s+(?:vegetarian|veg|jain|eggetarian)\s*,\s*", "", query)
     query = re.split(r"[,.;!?]|\b(?:without|no|avoid|for the|that arrives|whatever|which arrives|allergic to)\b",
                      query, maxsplit=1)[0]
@@ -194,8 +244,7 @@ def local_plan(message):
         r"options|available|what|for)\b",
         " ", query,
     )
-    query = " ".join(query.strip("₹ -").split())
-    query = re.sub(r"\b(biryani|dosa|idli)s\b", r"\1", query)
+    query = dish_query(re.sub(r"\b(?:and|with)\s*$", "", query))
     if "moongfali nahi" in text:
         query = query.replace("moongfali", "").strip()
     if query and re.search(r"[a-z]", query) and query not in {"yes", "no", "hello", "hi", "help"}:
@@ -346,6 +395,8 @@ class Interpreter:
             include=set(Exclusions.model_fields) if open_order else None, exclude_defaults=True
         )
         known = local.filters.model_dump(exclude_defaults=True)
+        if "quantity" in local.filters.model_fields_set:
+            known["quantity"] = local.filters.quantity
         # Keep deterministic exclusions and limits even if the model omitted them.
         combined = {**inferred, **known}
         try:
@@ -356,6 +407,7 @@ class Interpreter:
                 "restaurant": None if open_order else local.restaurant or proposed.restaurant,
                 "unsafe_unknown": False,
                 "awaiting_allergen": False,
+                "awaiting_budget": False,
             })
         except ValidationError:
             return local, {**meter, "reason": "incompatible_filters"}

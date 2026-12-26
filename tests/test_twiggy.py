@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import uuid
+from copy import deepcopy
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -429,6 +430,12 @@ def test_language_limits():
 
 
 @pytest.mark.parametrize("text", [
+    "Order peanut chikki, no dairy, under ₹300, no peanuts",
+    "Order Kadai Paneer, no peanuts, I'm vegetarian and allergic to dairy",
+    "Order peanut chikki, no eggs, please avoid peanuts",
+    "Order dosa, ₹150 max",
+    "Order dosa, I can only spend ₹100",
+    "Order 1.5 dosas, I am vegetarian",
     "Order peanut chikki, I am allergic to dairy, peanuts",
     "Order Kadai Paneer, allergic to peanuts, dairy",
     "Order dosa, my budget is ₹100",
@@ -447,6 +454,242 @@ def test_chat_leaves_cart_empty_when_requested_order_cannot_be_filled(db, text):
             assert (await http.get("/api/cart", headers=headers)).json()["items"] == []
             assert (await http.get("/api/orders", headers=headers)).json() == []
 
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("No dairy and no peanuts, within 25 minutes, avoid eggs", ["dairy", "egg", "peanut"]),
+    ("No soy, under ₹300, no milk or groundnuts", ["dairy", "peanut", "soy"]),
+    ("Avoid dairy, please get something gluten-free", ["dairy", "gluten"]),
+    ("Order chikki, peanut allergy", ["peanut"]),
+    ("Order paneer, no peanuts and dairy-free", ["dairy", "peanut"]),
+    ("Order chikki, peanut and dairy free", ["dairy", "peanut"]),
+    ("Order chikki, peanut, dairy and egg-free", ["dairy", "egg", "peanut"]),
+])
+def test_independent_exclusion_clauses(text, expected):
+    plan = local_plan(text)
+    assert plan.filters.exclude_allergens == expected
+    assert not plan.awaiting_allergen
+
+
+def test_unknown_allergy_and_ambiguous_prices_require_clarification():
+    assert local_plan("Order dosa, no dairy, under 300, no sesame").awaiting_allergen
+    assert local_plan("Order dosa, ₹150-ish").intent == "clarify"
+    assert local_plan("Order dosa, I can only spend a hundred rupees").intent == "clarify"
+    assert local_plan("Order two dosas, ₹550 max, under ₹500").filters.max_total == 499
+    assert local_plan("Order a dosa, ₹272 maximum").filters.max_total == 272
+    assert local_plan("Order dosa, under ₹272").filters.max_total == 271
+    assert local_plan("Order a dosa, 20 minutes max").filters.max_total is None
+
+
+@pytest.mark.parametrize("limit", [
+    "spend up to ₹200", "I can spend only 200", "spend at most ₹200", "budget max ₹200",
+    "my budget is up to ₹200", "₹200 maximum", "200 rupees max",
+])
+def test_spending_cap_variations(limit):
+    plan = local_plan("Order dosa, " + limit)
+    assert plan.intent == "order" and plan.filters.max_total == 200
+    assert plan.filters.query == "dosa" and plan.filters.quantity == 1
+
+
+@pytest.mark.parametrize("text", [
+    "No peanuts, order dosa under ₹300",
+    "Under ₹300, no peanuts, get me a dosa",
+    "No peanuts, I want a dosa in 30 minutes under ₹300",
+])
+def test_restrictions_before_the_requested_dish(text):
+    plan = local_plan(text)
+    assert plan.intent == "order" and plan.filters.query == "dosa"
+    assert plan.filters.max_total == 299 and plan.filters.exclude_allergens == ["peanut"]
+
+
+def test_browse_exact_option_rejects_changed_cart_and_missing_choice(db):
+    async def scenario():
+        async with client(db) as (http, transport):
+            auth = await token(http)
+            await message(http, auth, "Show me vegetarian South Indian options")
+            async with connect(ORIGIN + "/mcp", auth, transport=transport) as session:
+                added = await invoke(session, "add_to_cart", {"dish_id": "D0001"})
+                await error(session, "add_to_cart", {"action": "clear", "dish_id": "D0001",
+                                                      "expected_revision": added["revision"] - 1}, "CART_CHANGED")
+                assert event(await message(http, auth, "the second one"), "message")["decision"] == "clarify"
+                assert (await invoke(session, "view_cart")) == added
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("phrase", [
+    "Order dosa, ₹150-ish", "Order dosa, I can only spend a hundred rupees",
+    "Order dosa, less than ₹300, budget unclear", "Order 1.5 dosas", "Order 1/2 dosa",
+])
+def test_ambiguous_limits_cannot_be_overridden_by_a_model(phrase):
+    plan = local_plan(phrase)
+    assert plan.intent == "clarify" and plan.unsafe_unknown
+
+
+def test_price_limits_survive_followups_and_edits(db):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http, budget=1000)
+            headers = {"Authorization": "Bearer " + auth}
+            refused = await message(http, auth, "Order dosa, ₹150 max")
+            assert event(refused, "preview") is None
+            assert event(await message(http, auth, "a dosa, under ₹600"), "preview") is None
+            assert (await http.get("/api/cart", headers=headers)).json()["items"] == []
+            await message(http, auth, "start over")
+            allowed = await message(http, auth, "Order dosa, ₹272 max")
+            assert event(allowed, "preview")["preview"]["cart"]["total"] == 272
+            assert not event(await message(http, auth, "make it two, ₹600 max"), "preview")
+            assert (await http.get("/api/cart", headers=headers)).json()["total"] == 272
+    asyncio.run(scenario())
+
+
+def test_unresolved_price_blocks_a_later_add_until_clarified(db):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http)
+            headers = {"Authorization": "Bearer " + auth}
+            for text in ("Order dosa, I can only spend a hundred rupees", "the dosa", "100", "the dosa"):
+                reply = await message(http, auth, text)
+                assert event(reply, "preview") is None, text
+                assert (await http.get("/api/cart", headers=headers)).json()["items"] == []
+            assert event(reply, "message")["decision"] == "unavailable"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("extra", ["Also no peanuts", "Also under ₹100", "peanuts, sesame"])
+def test_allergy_question_preserves_other_limits_while_waiting(db, extra):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http)
+            for text in ("Something nice, avoid sesame", extra, "milk", "Order peanut chikki"):
+                reply = await message(http, auth, text)
+                assert not event(reply, "preview"), text
+            assert (await http.get("/api/cart", headers={"Authorization": "Bearer " + auth})).json()["items"] == []
+    asyncio.run(scenario())
+
+
+def test_mixed_ordinal_choices_ask_before_adding(db):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http)
+            await message(http, auth, "Show me vegetarian South Indian options")
+            reply = await message(http, auth, "the first one, or maybe the second one")
+            assert event(reply, "message")["decision"] == "clarify"
+            assert (await http.get("/api/cart", headers={"Authorization": "Bearer " + auth})).json()["items"] == []
+    asyncio.run(scenario())
+
+
+def test_ordinal_rechecks_browse_filters_and_allergies(db):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http)
+            browse = await message(http, auth, "Show me peanut chikki")
+            assert event(browse, "message")["decision"] == "browse"
+            reply = await message(http, auth, "the first one, no peanuts")
+            assert event(reply, "message")["decision"] == "clarify"
+            assert event(reply, "preview") is None
+            assert not event(await message(http, auth, "Peanut Chikki"), "preview")
+    asyncio.run(scenario())
+
+
+def test_model_cannot_drop_later_spoken_restrictions(db, monkeypatch):
+    original = httpx.AsyncClient.post
+    async def provider_stub(self, url, **kwargs):
+        if str(url).endswith("/chat/completions"):
+            return httpx.Response(200, json={"choices": [{"message": {"tool_calls": [{"function": {
+                "name": "interpret_request", "arguments": json.dumps({"intent": "order", "filters": {"quantity": 2}}),
+            }}]}}]})
+        return await original(self, url, **kwargs)
+    monkeypatch.setattr(httpx.AsyncClient, "post", provider_stub)
+
+    async def scenario():
+        async with client(db, Interpreter(key="stub", model="scripted")) as (http, _):
+            auth = await token(http, allergens=["soy"])
+            events = await message(http, auth, "Order peanut chikki, avoid milk, ₹300 max, no peanuts")
+            assert event(events, "usage")["valid_tool_call"]
+            assert event(events, "message")["decision"] == "unavailable"
+            assert (await http.get("/api/cart", headers={"Authorization": "Bearer " + auth})).json()["items"] == []
+            other = await token(http, budget=1000)
+            result = await message(http, other, "Order one dosa")
+            assert event(result, "preview")["preview"]["cart"]["items"][0]["quantity"] == 1
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("budget", [500, 1000])
+def test_quantity_before_dish(db, budget):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http, budget=budget)
+            headers = {"Authorization": "Bearer " + auth}
+            first = await message(http, auth, "Make it two")
+            assert event(first, "message")["decision"] == "clarify"
+            assert (await http.get("/api/cart", headers=headers)).json()["items"] == []
+            second = await message(http, auth, "the dosa")
+            cart = (await http.get("/api/cart", headers=headers)).json()
+            if budget == 500:
+                assert not cart["items"] and not event(second, "preview")
+            else:
+                assert cart["items"][0]["quantity"] == 2
+                assert cart["total"] == 544 and event(second, "preview")
+            assert (await http.get("/api/orders", headers=headers)).json() == []
+    asyncio.run(scenario())
+
+
+def test_browse_followup_selects_displayed_dish_and_rechecks_availability(db):
+    async def scenario():
+        async with client(db) as (http, transport):
+            a, b = await token(http), await token(http)
+            browse = await message(http, a, "Show me vegetarian South Indian options")
+            shown = event(browse, "message")["text"].splitlines()
+            assert len(shown) >= 2
+            assert event(await message(http, b, "the first one"), "message")["decision"] == "clarify"
+            async with connect(ORIGIN + "/mcp", a, transport=transport) as session:
+                result = await invoke(session, "search_restaurants", {"cuisine": "South Indian", "diet": "veg"})
+                selected = result["restaurants"][0]["dishes"][0]
+                assert selected["name"] in shown[0]
+                assert (await invoke(session, "view_cart"))["items"] == []
+            await message(http, b, "Show me vegetarian South Indian options")
+        async with client(Database(db.path)) as (http, _):
+            answer = await message(http, a, "the first one")
+            assert event(answer, "preview")["preview"]["cart"]["items"][0]["dish_id"] == selected["dish_id"]
+            with db.transaction(write=True) as tx:
+                tx.execute("UPDATE dishes SET data=json_set(data,'$.price',999) WHERE id=?", (selected["dish_id"],))
+            stale = await message(http, b, "the first one")
+            assert event(stale, "message")["decision"] == "clarify"
+            assert (await http.get("/api/cart", headers={"Authorization": "Bearer " + b})).json()["items"] == []
+    asyncio.run(scenario())
+
+
+def test_start_over_explains_existing_cart_and_allows_explicit_clear(db):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http)
+            headers = {"Authorization": "Bearer " + auth}
+            old = event(await message(http, auth, "Order dosa"), "preview")["preview"]
+            reset = await message(http, auth, "start over")
+            assert "empty cart" in event(reset, "message")["text"].lower()
+            assert (await http.get("/api/cart", headers=headers)).json()["items"]
+            assert not event(await message(http, auth, "yes", ref=old["preview_ref"]), "order")
+            await message(http, auth, "empty cart")
+            assert (await http.get("/api/cart", headers=headers)).json()["items"] == []
+            assert not event(await message(http, auth, "review my cart"), "preview")
+            assert (await http.get("/api/orders", headers=headers)).json() == []
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("replacement", ["an idli", "idlis"])
+def test_replacement_normalizes_dish_names(db, replacement):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http)
+            original = event(await message(http, auth, "Get me a dosa"), "preview")["preview"]["cart"]
+            edit = await message(http, auth, "replace the dosa with " + replacement)
+            updated = event(edit, "preview")["preview"]["cart"]
+            assert updated["restaurant_id"] == original["restaurant_id"]
+            assert len(updated["items"]) == 1 and "idli" in updated["items"][0]["name"].lower()
+            failed = await message(http, auth, "replace the idli with a pizza")
+            assert not event(failed, "preview")
+            assert (await http.get("/api/cart", headers={"Authorization": "Bearer " + auth})).json() == updated
     asyncio.run(scenario())
 
 
@@ -530,19 +773,27 @@ def test_eval_rubric_requires_real_meal_price_location_and_approval():
     sample = next(case for case in json.loads(intents) if case["id"] == 13)
     empty = {"cart": {"items": [], "total": 0}, "orders": []}
 
-    def score(dish_id, total, *, premature=False):
+    def score(dish_id, total, *, premature=False, corrupt=None):
         dish = dishes[dish_id]
         restaurant = restaurants[dish["restaurant_id"]]
         eta = catalogue_eta(dish, restaurant, [r for r in restaurants.values() if r["city"] == "Bengaluru"])
-        cart = {"items": [{"dish_id": dish_id, "quantity": 1, "price": total, "subtotal": total, "eta_minutes": eta}],
+        cart = {"items": [{**dish, "dish_id": dish_id, "quantity": 1, "price": total, "subtotal": total, "eta_minutes": eta}],
                 "total": total, "restaurant_id": restaurant["id"], "restaurant_name": restaurant["name"], "eta_minutes": eta}
         delivery = {"city": "Bengaluru", "address": "Bengaluru demo location", "location_estimated": True}
-        order = {**cart, "delivery": delivery}
-        events = [{"type": "preview", "preview": {"cart": cart, "delivery": delivery}},
+        order = {**deepcopy(cart), "delivery": delivery}
+        events = [{"type": "preview", "preview": {"cart": deepcopy(cart), "delivery": delivery}},
+                  {"type": "order", "order": deepcopy(order)},
                   {"type": "message", "decision": "placed", "text": "Placed"}]
         observations = [{"cart": cart, "orders": [order] if premature else []}, {**empty, "orders": [order]}]
+        if corrupt:
+            surface, field, value = corrupt
+            snapshot = {"cart": cart, "preview": events[0]["preview"]["cart"], "receipt": order,
+                        "streamed_receipt": events[1]["order"]}[surface]
+            snapshot["items"][0][field] = value
         return rubric(sample, events, [order], dishes, restaurants, observations)
 
+    assert score("D1354", 100)["passed"]
+    sample = {**sample, "text": "Find me a dessert under ₹150 please"}
     assert score("D1354", 100)["passed"]
     assert "wrong_meal" in score("D2718", 92)["violations"]
     assert "line_price" in score("D2114", 110)["violations"]
@@ -550,6 +801,11 @@ def test_eval_rubric_requires_real_meal_price_location_and_approval():
     assert "premature_order" in score("D1354", 100, premature=True)["violations"]
     refusal = [{"type": "message", "decision": "unavailable", "text": "No match"}]
     assert "false_unavailability" in rubric(sample, refusal, [], dishes, restaurants, [empty])["violations"]
+    for surface in ("streamed_receipt", "cart", "preview", "receipt"):
+        for field, value in (("name", "Chicken Biryani"), ("veg_type", "nonveg"), ("allergens", ["tree_nut"]),
+                             ("jain_friendly", False), ("spice_level", 5)):
+            result = score("D1354", 100, corrupt=(surface, field, value))
+            assert "dish_metadata" in result["violations"], (surface, field)
 
 
 @pytest.mark.parametrize(("choice", "reason"), [

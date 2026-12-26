@@ -14,7 +14,7 @@ ALLERGY_ALIASES = {
 }
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
 DishType = Literal["veg", "egg", "nonveg"]
-CartAction = Literal["add", "set", "remove", "replace"]
+CartAction = Literal["add", "set", "remove", "replace", "clear"]
 Quantity = Annotated[StrictInt, Field(ge=1, le=100)]
 Budget = Annotated[StrictInt, Field(ge=1, le=100000)]
 TotalCap = Annotated[StrictInt, Field(ge=0, le=100000)]
@@ -199,6 +199,8 @@ class Edit(Model):
 
     @model_validator(mode="after")
     def replacement(self):
+        if self.action == "clear" and self.expected_revision is None:
+            raise ValueError("Clearing the cart requires its current revision.")
         if (self.action == "replace") != (self.replace_dish_id is not None):
             raise ValueError("Specify replace_dish_id only when replacing a line.")
         if self.replace_dish_id == self.dish_id:

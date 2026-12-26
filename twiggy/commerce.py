@@ -237,11 +237,14 @@ class Commerce:
             revision = row["revision"]
             require(edit.expected_revision is None or edit.expected_revision == revision, "CART_CHANGED")
             key = edit.dish_id
-            if edit.action in {"remove", "set", "replace"}:
+            if edit.action in {"remove", "set", "replace", "clear"}:
                 existing = edit.replace_dish_id if edit.action == "replace" else key
                 if existing not in lines:
                     raise Problem("NOT_FOUND", "That item is not in the cart.", 404)
-            if edit.action == "remove":
+            if edit.action == "clear":
+                lines.clear()
+                tx.execute("UPDATE chats SET draft=NULL, pending=NULL, shown_at=NULL WHERE user_id=?", (uid,))
+            elif edit.action == "remove":
                 del lines[key]
             elif edit.action == "replace":
                 require(lines.get(key, 0) + lines[edit.replace_dish_id] <= 100, "QUANTITY_LIMIT")

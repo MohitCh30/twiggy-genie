@@ -12,9 +12,11 @@ from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
 from .db import Problem, digest, encode
-from .language import APPROVALS, DECLINES, Interpreter, Plan, local_plan, merge_limits, normalize, order_reference
+from .language import (
+    APPROVALS, BUDGET_REPLY, DECLINES, Interpreter, Plan, ingredient_list, local_plan, merge_limits, normalize, order_reference,
+)
 from .mcp_api import connect, invoke
-from .models import Exclusions, Filters, Model, OrderID, allergens
+from .models import DishID, Exclusions, Filters, Model, OrderID, RestaurantID
 
 TOOL_LABELS = {
     "view_cart": "Read your cart", "search_restaurants": "Find matching dishes",
@@ -28,6 +30,23 @@ class Turn(Model):
     text: str = Field(min_length=1, max_length=1000)
     turn_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{12,80}$")]
     preview_ref: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{22}$")] | None = None
+
+
+class BrowseOption(Model):
+    restaurant_id: RestaurantID
+    dish_id: DishID
+    name: str
+    price: int
+
+
+class ChatDraft(Plan):
+    # Only the catalogue response can populate these references.
+    options: list[BrowseOption] = Field(default_factory=list, max_length=3)
+    revision: int | None = None
+
+
+ORDINALS = {"first": 0, "second": 1, "third": 2, "1": 0, "2": 1, "3": 2}
+SELECTION = re.compile(r"(?:(?:order|add|choose|take) )?(?:the )?(first|second|third|[123])(?: one| option)?")
 
 
 def event(kind, **payload):
@@ -61,7 +80,7 @@ class Genie:
             tx.execute("UPDATE chats SET active_turn=?,active_until=? WHERE user_id=?",
                        (turn.turn_id, self.db.now() + 60, uid))
             pending = json.loads(state["pending"]) if state["pending"] else None
-            draft = Plan.model_validate_json(state["draft"]) if state["draft"] else None
+            draft = ChatDraft.model_validate_json(state["draft"]) if state["draft"] else None
             return pending, draft
 
     def save_draft(self, uid, plan):
@@ -128,7 +147,8 @@ class Genie:
         ):
             await run_in_threadpool(self.revoke_preview, uid, pending)
             await run_in_threadpool(self.save_draft, uid, None)
-            yield event("message", text="Request cleared. What would you like to order?", decision="declined")
+            yield event("message", text="Draft cleared. Say “empty cart” to remove any items still in your cart.",
+                        decision="declined")
             return
         if text in APPROVALS | DECLINES:
             current = await run_in_threadpool(self.pending_quote, uid)
@@ -168,8 +188,20 @@ class Genie:
         yield event("tool", name="view_cart", phase="done", label=TOOL_LABELS["view_cart"])
         yield event("cart", cart=cart)
 
+        if text in {"empty cart", "empty my cart", "clear cart", "clear my cart"}:
+            if cart["items"]:
+                yield event("tool", name="add_to_cart", phase="start", label="Empty your cart")
+                cart = await invoke(session, "add_to_cart", {
+                    "action": "clear", "dish_id": cart["items"][0]["dish_id"], "expected_revision": cart["revision"],
+                })
+                yield event("tool", name="add_to_cart", phase="done", label="Emptied your cart")
+                yield event("cart", cart=cart)
+            await run_in_threadpool(self.save_draft, uid, None)
+            yield event("message", text="Your cart is empty.", decision="edited")
+            return
+
         if text in {"review my cart", "review cart", "preview order", "checkout", "check out"}:
-            if draft and (draft.awaiting_allergen or draft.filters.model_dump(exclude_defaults=True)):
+            if draft and (draft.awaiting_allergen or draft.awaiting_budget or draft.filters.model_dump(exclude_defaults=True)):
                 yield event("message", text="Finish or clear your pending request before checkout. What should I do?",
                             decision="clarify")
                 return
@@ -182,39 +214,71 @@ class Genie:
 
         local = local_plan(turn.text)
         if draft and draft.awaiting_allergen:
-            try:
-                clarified = allergens(re.split(r"\s+(?:and|or)\s+|[,/]", text))
-            except ValueError:
-                clarified = []
-            if not clarified:
+            limits = merge_limits(local.filters, draft.filters)
+            awaiting_budget = draft.awaiting_budget or local.awaiting_budget
+            clarified, unresolved = ingredient_list(text)
+            filters = merge_limits(Filters(exclude_allergens=clarified), limits)
+            await run_in_threadpool(self.save_draft, uid, Plan(intent="clarify", filters=filters,
+                                                               awaiting_allergen=unresolved, awaiting_budget=awaiting_budget))
+            if unresolved:
                 yield event("message", text="Which ingredients should I exclude? Reply with the ingredient list.",
                             decision="clarify")
                 return
-            filters = merge_limits(Filters(exclude_allergens=clarified), draft.filters)
-            await run_in_threadpool(self.save_draft, uid, Plan(intent="clarify", filters=filters))
-            yield event("message", text="I’ll exclude those ingredients. What would you like to order?", decision="clarify")
+            question = "What is your maximum total in rupees?" if awaiting_budget else "What would you like to order?"
+            yield event("message", text="I’ll exclude those ingredients. " + question, decision="clarify")
             return
-        if draft and (
-            (draft.intent in {"track", "cancel"} and re.fullmatch(r"(?:order\s+)?[0-9a-f]{32}", text))
-            or (draft.intent in {"set", "remove", "replace"} and local.intent == "order" and local.filters.query
-                and not re.search(r"\b(?:order|get me)\b", text))
-        ):
-            local = draft.model_copy(update={"target": order_reference(text) or local.filters.query,
-                                             "filters": merge_limits(draft.filters, local.filters)})
+        if draft and draft.awaiting_budget:
+            if BUDGET_REPLY.fullmatch(text):
+                local = local_plan("budget " + text)
+            limits = merge_limits(local.filters, draft.filters)
+            if local.filters.max_total is None or local.awaiting_budget or local.awaiting_allergen:
+                local = Plan(intent="clarify", filters=limits, unsafe_unknown=True, awaiting_budget=True,
+                             awaiting_allergen=local.awaiting_allergen,
+                             question="Which ingredients should I exclude?" if local.awaiting_allergen
+                             else "What is your maximum total in rupees?")
+            elif not (local.filters.query or local.filters.cuisine or local.restaurant):
+                local = Plan(intent="clarify", filters=limits, unsafe_unknown=True,
+                             question=f"I’ll keep the total within ₹{limits.max_total}. What would you like?")
+        choice, _, qualifier = text.partition(",")
+        selection = SELECTION.fullmatch(choice.strip())
+        option = None
+        if selection and not local.unsafe_unknown:
+            index = ORDINALS[selection[1]]
+            if (not draft or index >= len(draft.options) or draft.revision != cart["revision"]
+                    or (qualifier and local_plan(qualifier).filters.query)):
+                if draft:
+                    local.filters = merge_limits(local.filters, draft.filters)
+                await run_in_threadpool(self.save_draft, uid, transaction_draft(local))
+                yield event("message", text="Which dish would you like? Please give its name.", decision="clarify")
+                return
+            option = draft.options[index]
+            local = Plan(intent="order", filters=merge_limits(draft.filters, local.filters))
+        if draft and draft.intent in {"track", "cancel"} and re.fullmatch(r"(?:order\s+)?[0-9a-f]{32}", text):
+            local = draft.model_copy(update={"target": order_reference(text)})
+        elif (draft and draft.intent in {"set", "remove", "replace"} and local.intent == "order"
+              and local.filters.query and not re.search(r"\b(?:order|get me)\b", text)):
+            if draft.intent == "set" and not cart["items"] and draft.revision == cart["revision"]:
+                if "quantity" not in local.filters.model_fields_set:
+                    local.filters.quantity = draft.filters.quantity
+            else:
+                local = draft.model_copy(update={"target": local.filters.query,
+                                                 "filters": merge_limits(draft.filters, local.filters)})
         if draft:
             local = local.model_copy(update={"filters": merge_limits(local.filters, draft.filters)})
         if local.filters.model_dump(include=set(Exclusions.model_fields), exclude_defaults=True) or local.awaiting_allergen:
             await run_in_threadpool(self.save_draft, uid, transaction_draft(local))
         profile = await run_in_threadpool(self.db.profile, uid)
-        if self.interpreter.uses_provider(local):
+        if not option and self.interpreter.uses_provider(local):
             await run_in_threadpool(self.db.limit, f"provider-user:{uid}", 10)
             await run_in_threadpool(self.db.limit, "provider-daily", 120, 86400)
-        plan, usage = await self.interpreter.interpret(turn.text, profile, cart, local=local)
+        plan, usage = await self.interpreter.interpret(turn.text, profile, cart, local=local, use_provider=not option)
         yield event("usage", **usage)
         ordering_draft = transaction_draft(plan)
         if plan.intent == "clarify":
-            continuation = draft if draft and draft.intent != "clarify" and not plan.awaiting_allergen else ordering_draft
-            if continuation is draft:
+            continuation = ordering_draft
+            if draft and draft.intent in {"set", "remove", "replace", "track", "cancel"} and not (
+                plan.awaiting_allergen or plan.awaiting_budget
+            ):
                 continuation = draft.model_copy(update={"filters": merge_limits(draft.filters, plan.filters)})
             await run_in_threadpool(self.save_draft, uid, continuation)
             question = (plan.question or "What would you like to order?").split("?")[0].rstrip(".!") + "?"
@@ -239,11 +303,34 @@ class Genie:
         filters = plan.filters.model_dump(exclude_defaults=True)
         constraints = ordering_draft.filters.model_dump(include=set(Exclusions.model_fields), exclude_defaults=True)
         edit = {"constraints": constraints, "expected_revision": cart["revision"]}
-        if plan.intent in {"set", "remove", "replace"}:
+        if option:
+            yield event("tool", name="get_menu", phase="start", label=TOOL_LABELS["get_menu"])
+            try:
+                menu = await invoke(session, "get_menu", {"restaurant_id": option.restaurant_id, "filters": filters})
+            except Problem as exc:
+                if exc.code != "NOT_FOUND":
+                    raise
+                menu = None
+            current = menu and menu["is_open"] and any(
+                d["dish_id"] == option.dish_id and d["name"] == option.name and d["price"] == option.price
+                for d in menu["dishes"]
+            )
+            yield event("tool", name="get_menu", phase="done", label="Checked your selection")
+            if not current or cart["restaurant_id"] not in (None, option.restaurant_id):
+                await run_in_threadpool(self.save_draft, uid, ordering_draft)
+                yield event("message", text="That option is no longer available for this cart. Show fresh options?",
+                            decision="clarify")
+                return
+            edit.update(dish_id=option.dish_id, quantity=plan.filters.quantity)
+        elif plan.intent in {"set", "remove", "replace"}:
             lines = [line for line in cart["items"] if not plan.target
                      or normalize(plan.target) in normalize(line["name"]) or plan.target.upper() == line["dish_id"]]
             if len(lines) != 1:
-                if lines or cart["items"]:
+                if plan.intent == "set" and not cart["items"]:
+                    await run_in_threadpool(self.save_draft, uid, ChatDraft(
+                        intent="set", filters=plan.filters, revision=cart["revision"],
+                    ))
+                elif cart["items"]:
                     await run_in_threadpool(self.save_draft, uid, plan)
                 yield event("message", text="Which item should I change?", decision="clarify")
                 return
@@ -316,8 +403,13 @@ class Genie:
             menu = menus[0]
             dish = menu["dishes"][0]
             if plan.intent == "browse":
-                if constraints:
-                    await run_in_threadpool(self.save_draft, uid, ordering_draft)
+                options = [
+                    BrowseOption(restaurant_id=m["restaurant_id"], dish_id=d["dish_id"], name=d["name"], price=d["price"])
+                    for m in menus[:3] for d in m["dishes"][:1]
+                ]
+                await run_in_threadpool(self.save_draft, uid, ChatDraft(
+                    intent="browse", filters=plan.filters, options=options, revision=cart["revision"],
+                ))
                 names = [f"{m['dishes'][0]['name']} from {m['name']} (₹{m['dishes'][0]['price']}, "
                          f"{m['dishes'][0]['eta_minutes']} min)" for m in menus[:3]]
                 yield event("message", text="\n".join(names), decision="browse")
@@ -355,7 +447,8 @@ class Genie:
 
 def transaction_draft(plan):
     limits = plan.filters.model_dump(include=set(Exclusions.model_fields))
-    return Plan(intent="clarify", filters=Filters(**limits), awaiting_allergen=plan.awaiting_allergen)
+    return Plan(intent="clarify", filters=Filters(**limits), awaiting_allergen=plan.awaiting_allergen,
+                awaiting_budget=plan.awaiting_budget)
 
 
 def add_chat_routes(app, db, identify, mcp_url, transport, interpreter):
