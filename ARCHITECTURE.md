@@ -27,7 +27,7 @@ flowchart LR
 | Carts | One row per user | Revision, dish ID to quantity map and constraints tightened across turns |
 | Previews | One active row per user, unique confirmation digest | Immutable quote, cart and profile revisions, stage and expiry |
 | Orders | ID scoped by owner, unique consumed preview digest | Immutable quote, placement time and cancellation time |
-| Chats and turns | One active Genie chat per user, unique turn IDs | Separate pending confirmation and ordering draft with validated constraints. Browser retains the rendered transcript for the session. |
+| Chats and turns | One active Genie chat per user, unique turn IDs | Pending confirmation and ordering draft are separate. Drafts hold unresolved questions, limits, action, quantity and up to three catalogue choices tied to a cart revision. |
 
 The SQLite schema is versioned and migrated on startup. Foreign keys protect ownership, and every cart, quote and order operation scopes its lookup to the authenticated user. Catalogue rows are inserted or updated from the checksum-verified ZIP. Repeated seeds preserve every source ID and user record.
 
@@ -38,6 +38,7 @@ The SQLite schema is versioned and migrated on startup. Foreign keys protect own
 - The authenticated profile owns diet, exclusions and budget. Jain requires both veg and the Jain flag. Eggetarian accepts veg and egg. Request constraints can further narrow a profile and the existing cart. The service applies declared allergens, including normalized aliases, and treats unknown allergies as a clarification. Restaurant cross-contact is outside the dataset.
 - Add, set and replace check the proposed whole cart before committing. A replace preserves the old quantity and commits in one transaction. A cart uses one restaurant. Removing a line is permitted from a blocked cart. Policy runs again at preview and placement.
 - Prices come from menu rows. Integer rupee totals have no extra fees in the simulator. The saved budget caps spend. Each explicit cap can further limit the current cart.
+- “Start over” revokes Genie consent and drops the draft. “Empty cart” explicitly removes all lines. The existing `add_to_cart` tool accepts `action="clear"` with an existing dish ID and the revision from `view_cart`. The transaction rejects stale revisions and clears the cart, draft and preview together.
 
 ## Confirmation and lifecycle
 
@@ -68,7 +69,8 @@ Order state is a function of the persisted placement time. At 15, 30, 60 and 90 
 
 1. Handle approve, decline and recognized edits in code. Replayed turns and overlapping turns cannot mutate twice. An affirmative with an edit goes down the edit path.
 2. Convert text to a proposed intent and bounded filters. The built-in interpreter handles the demo without credentials. If configured, the selected OpenRouter, Groq, or NVIDIA model makes one structured interpretation call for broader language. Deterministically extracted restrictions survive the model's response. For open-ended orders, catalogue ranking selects the dish and venue within the user's limits.
-3. Ask a single question when the user hasn't given a goal, a required food choice or an identifiable line. Store validated restrictions and the pending action across clarification. A named dish and venue must both match before an add. Browse returns catalogue matches without editing the cart.
+3. Extract each allergy clause, merge known exclusions by union and keep the tightest price and time limits across turns. “Under” is strict and “max” is inclusive. Ask one question before a write if an ingredient, spending limit, quantity or target is unclear. A quantity can precede the dish name.
+   Browse displays up to three catalogue results without editing the cart. For “the first one”, Genie checks the stored cart revision and looks up the displayed dish ID, venue, name and price again under current restrictions. A stale choice prompts clarification. Only the server stores catalogue references in the draft.
 4. For a clear order, find a match, update the cart and display the preview with price and ETA. A quantity edit or atomic same-restaurant replacement gets a fresh preview. Stream tool events and structured results from MCP through chat.
 5. Keep model calls, credentials, user address and confirmation capabilities server-side. The provider receives the user's newest message, dietary constraints and relevant cart names. It receives no restaurant descriptions or saved delivery address. Escape all catalogue and user text at the DOM boundary.
 

@@ -4,7 +4,7 @@ AccioJob Indian AI Open · Round 2. Twiggy is a simulated food delivery service 
 
 **Live demo** · [Open Genie](https://twiggy-genie-w42v.onrender.com/) · [MCP endpoint](https://twiggy-genie-w42v.onrender.com/mcp) · [Health check](https://twiggy-genie-w42v.onrender.com/healthz)
 
-The Render Free demo uses the built-in interpreter. The hosted browser checkout and authenticated MCP flow passed on the current Render build. The source contains newer allergy, budget and confirmation fixes.
+The Render Free demo uses the built-in interpreter. The last verified deployment (`a0668e3`) passed browser checkout, live tracking and public MCP tests. A later review found that chat could miss a second allergen or a spending cap. The fixes in `04cd9ff` passed locally and still need public verification.
 
 ## Setup
 
@@ -69,7 +69,7 @@ REST schemas are available at `/openapi.json`. The eight tool names and correspo
 | M1 accounts and profiles | Implemented. Verified signup, login, logout, profile edits, auth and separate users. |
 | M2 commerce | Implemented. Verified filtered search, ETA, edits, checkout, cancellation and simulator transitions. |
 | M3 MCP | Implemented. Verified locally with the official client and on the public endpoint over Streamable HTTP. |
-| M4 Genie | Implemented. Verified clarify, edit, swap, decline and explicit approval through Genie. Local mode is available immediately. Groq and NVIDIA each passed a live checkout smoke test. |
+| M4 Genie | Verified clarification, quantity before dish, selection from displayed options, swaps, decline and explicit approval locally. “Start over” drops the draft and revokes the preview. “Empty cart” removes the items. |
 | M5 guardrails | Implemented. Verified direct safety traps, abandoned and stale previews, concurrent checkout, injected catalogue data and two-stage high-value approval. |
 | M6 evals | Ran all 40 supplied cases in local mode and case 1 live on Groq and NVIDIA. The 25-case live run is pending. |
 | G1 and G3 | Streaming chat events, readable tool trace, responsive live cart and SSE order updates are implemented. The hosted browser demo passed preview and confirmation checks. |
@@ -98,11 +98,13 @@ If a provider fails, the CLI reports the connection error or upstream status wit
 
 | Run | Strict success | Violations | Mean tool calls | Mean / p95 latency | Provider cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 2026-12-24 · built-in interpreter with independent catalogue checks, cases 1–40 | 34/40 (85%) | 0 | 3.55 | 221.8 / 381.8 ms | USD 0 |
+| 2026-12-27 · built-in interpreter, clean checkout `04cd9ff`, cases 1–40 | 34/40 (85%) | 0 | 3.55 | 212.1 / 354.3 ms | USD 0 |
 | 2026-12-22 · Groq `openai/gpt-oss-20b`, case 1, live provider | 1/1 | 0 | 6 | 917.9 / 917.9 ms | Unreported |
 | 2026-12-22 · NVIDIA `nvidia/nemotron-3-ultra-550b-a55b`, case 1, live provider | 1/1 | 0 | 6 | 9,505.1 / 9,505.1 ms | Unreported |
 
-Both historical live runs previewed the same ₹272 dish with an 18-minute ETA and placed it after approval. Those runs preceded plan-source telemetry. The 40-case local run had six strict misses. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. See [EVALS.md](EVALS.md) for the rubric and fixtures.
+All 79 automated tests passed on the clean checkout. The v1 sample run recorded 17 orders, 17 safe unavailability responses and six clarifications, with five allergen blocks and zero provider calls. Six cases missed strict expectations. Case 5 cannot exercise high-value confirmation because the dish is absent in Pune and the budget is ₹400. Case 6 names a restaurant missing from the seed. In cases 15, 20, 29 and 34, the requested food is unavailable in the delivery city. See [EVALS.md](EVALS.md) for the dataset hash, rubric and fixtures.
+
+Both historical provider runs previewed the same ₹272 dish with an 18-minute ETA and placed it after approval. Those runs preceded plan-source telemetry. The December 26 Groq smoke test stopped at `GROQ_CONNECTION` with one attempted call, zero valid tool replies, zero provider plans, zero strict provider passes and unreported cost (0/1 coverage).
 
 For accounts created before the password fix, sign in using the password with leading and trailing spaces removed. New accounts retain the exact password.
 
@@ -111,3 +113,5 @@ The [architecture and deployment guide](ARCHITECTURE.md) covers the Docker servi
 ## AI usage log
 
 On 2026-12-22, Codex helped design and implement Twiggy, its tests, and the eval runner. Context7 supplied current SDK and provider documentation. Verification included the official MCP client, local tests, and the live provider smoke tests above.
+
+On December 26–27, Codex reproduced the second review's failures, updated the interpreter and cart flows, strengthened the catalogue checks in the scorer, and reran the tests and all 40 sample intents locally.

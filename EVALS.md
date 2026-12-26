@@ -2,6 +2,14 @@
 
 The built-in interpreter has a measured 40-case run under the catalogue-backed rubric. The README also records two historical one-case live runs. The wider live-provider run remains pending. The dataset observations and rubric below apply to both modes.
 
+## Verified run · 27 December 2026
+
+The [README commands](README.md#tests-and-evals) ran against a clean checkout of `04cd9ffe7960385b55f2fa142a0bbff9e1ae57cf` with MCP SDK 1.30.0 and the extracted v1 folder. All 79 tests passed. On the earlier `a0668e3` code the same expanded tests produced 41 failures and 38 passes.
+
+The built-in interpreter scored 34/40 with zero observed constraint violations and five blocked allergen conflicts. Mean tool calls were 3.55, mean latency 212.1 ms and p95 354.3 ms. No provider requests were made (USD 0, cost coverage 0/0). Unavailability left six obligations unproven, including high-value reconfirmation (5), injection handling (6), confirmation (15, 29) and maximum total (20, 34). Separate regression fixtures never count towards the sample score.
+
+The scorer derives meal checks from the request and catalogue independently of Genie. It compares each displayed name, veg type, Jain flag, spice level and allergen list with the source dish ID. The regression suite changes one field at a time on cart, preview, streamed receipt and persisted receipt. Each of the 20 mutations must produce `dish_metadata`.
+
 ## Seed evidence
 
 - [Official archive](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip) · Local ZIP SHA-256 `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`. All six extracted files matched the local ZIP byte for byte.
