@@ -44,6 +44,8 @@ NEW_CLAUSE = re.compile(r"[.;!?]|(?:^|[,\s])(?:i am|i'm|please|arrives?|deliver(
                         r"and i|vegetarian|veg|jain|eggetarian|order|get me|i want|show me)\b")
 DIET_ORDER = ("jain", "veg", "eggetarian", "nonveg")
 BROWSE = r"\b(?:recommend|suggest|show|find|options|what|available|do you have)\b"
+USUAL = re.compile(r"^(?:please )?(?:(?P<show>what(?:'s| is)|show(?: me)?) |(?:order|preview|get me|reorder) )?"
+                   r"(?:my|the) usual\b(?: order| meal)?")
 APPROVALS = {"yes", "yes please", "confirm", "confirm order", "haan", "han", "haan kar do"}
 DECLINES = {"no", "no thanks", "decline", "don't order", "do not order", "nahi", "nahin"}
 PROVIDERS = {
@@ -54,7 +56,7 @@ PROVIDERS = {
 
 
 class Plan(Model):
-    intent: Literal["order", "browse", "set", "replace", "remove", "track", "cancel", "clarify"]
+    intent: Literal["order", "browse", "set", "replace", "remove", "track", "cancel", "clarify", "usual", "show_usual"]
     filters: Filters = Field(default_factory=Filters)
     restaurant: str | None = Field(None, max_length=140)
     target: str | None = Field(None, max_length=140)
@@ -187,6 +189,19 @@ def local_plan(message):
                     filters=Filters(**filters))
     if re.search(r"\b(?:don't|do not|never|not to)\s+(?:order|cancel|add|remove|replace|swap)\b", text):
         return Plan(intent="clarify", unsafe_unknown=True, question="What would you like me to do with your cart?")
+    if usual := USUAL.match(clean):
+        tail = clean[usual.end():].strip(" ,.!?")
+        venue = re.match(r"from\s+([^,]+?)(?=,|\s+(?:without|no|avoid|allergic to)\b|$)", tail)
+        if venue:
+            tail = tail[venue.end():].strip(" ,")
+        # Repeating an exact basket cannot silently drop a requested edit.
+        clauses = ALLERGY_CLAUSE.split(tail)
+        if clauses[0] not in {"", "please"} or (venue and len(venue[1]) > 140):
+            return Plan(intent="clarify", unsafe_unknown=True, filters=Filters(**filters),
+                        question="Which dishes and quantities should I use instead?")
+        show = usual["show"] or text.endswith("?")
+        return Plan(intent="show_usual" if show else "usual", restaurant=venue[1] if venue else None,
+                    filters=Filters(**filters))
     if re.search(r"\b(?:track|where is|status of)\b", text):
         return Plan(intent="track", target=order_reference(text))
     if re.search(r"^(?:please\s+|i want to\s+)?cancel\s+(?:(?:my|the|this)\s+)?order\b", text):

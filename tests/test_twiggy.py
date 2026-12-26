@@ -943,3 +943,155 @@ def test_provider_failure_survives_stream_without_exposing_credentials(db, monke
             assert "internal-connect-details" not in json.dumps(events)
 
     asyncio.run(scenario())
+
+
+async def previous_order(session, *items):
+    for dish_id, quantity in items:
+        await invoke(session, "add_to_cart", {"dish_id": dish_id, "quantity": quantity})
+    preview = await invoke(session, "preview_order")
+    if preview["requires_reconfirmation"]:
+        preview = await invoke(session, "preview_order", {"previous_confirmation_id": preview["confirmation_id"]})
+    return await invoke(session, "place_order", {"confirmation_id": preview["confirmation_id"]})
+
+
+def test_usual_remembers_delivered_baskets_across_restart_and_accounts(db):
+    now = [1_800_000_000]
+    db.now = lambda: now[0]
+
+    async def scenario():
+        async with client(db) as (http, transport):
+            a, b = await token(http), await token(http)
+            async with connect(ORIGIN + "/mcp", a, transport=transport) as s:
+                cancelled = await previous_order(s, ("D0001", 1))
+                await invoke(s, "cancel_order", {"order_id": cancelled["order_id"]})
+                now[0] += 91
+                for _ in range(2):
+                    await previous_order(s, ("D1354", 2), ("D1367", 1))
+                    now[0] += 1
+                assert event(await message(http, a, "My usual"), "message")["decision"] == "clarify"
+                await previous_order(s, ("D0005", 1))
+                now[0] += 90
+        with db.transaction(write=True) as tx:
+            tx.execute("UPDATE dishes SET data=json_set(data,'$.price',110) WHERE id='D1354'")
+        async with client(Database(db.path, now=db.now), Interpreter(key="stub", model="unused")) as (http, _):
+            assert event(await message(http, b, "My usual"), "message")["decision"] == "clarify"
+            shown = await message(http, a, "What's my usual?")
+            assert "Fruit Custard" in event(shown, "message")["text"]
+            assert "Desi Cafe 55" in event(shown, "message")["text"]
+            assert not event(shown, "preview")
+            headers = {"Authorization": "Bearer " + a}
+            assert not (await http.get("/api/cart", headers=headers)).json()["items"]
+            scoped = event(await message(http, a, "Show my usual from Chaat Hub 1"), "message")["text"]
+            assert "Idli Sambar" in scoped and "order my usual from Chaat Hub 1" in scoped
+            result = await message(http, a, "Order my usual from Desi Cafe 55")
+            quote = event(result, "preview")["preview"]
+            assert quote["cart"]["total"] == 320
+            assert [(i["dish_id"], i["quantity"]) for i in quote["cart"]["items"]] == [("D1354", 2), ("D1367", 1)]
+            assert not event(result, "order") and not event(result, "usage")["provider_called"]
+            assert not event(await message(http, a, "yes"), "order")
+            assert event(await message(http, a, "yes", ref=quote["preview_ref"]), "order")["order"]["total"] == 320
+    asyncio.run(scenario())
+
+
+def test_usual_respects_current_constraints_and_keeps_existing_cart(db):
+    now = [1_800_000_000]
+    db.now = lambda: now[0]
+
+    async def scenario():
+        async with client(db) as (http, transport):
+            auth = await token(http)
+            uid = db.user(auth)["id"]
+            async with connect(ORIGIN + "/mcp", auth, transport=transport) as s:
+                await previous_order(s, ("D1354", 1), ("D1367", 1))
+                now[0] += 90
+                for prompt in ("My usual, but skip the custard", "My usual from", "My usual?",
+                               "Order my usual, no peanuts", "My usual under ₹200", "My usual in 5 minutes",
+                               "My usual from Unknown Kitchen", "My usual, no sesame"):
+                    assert not event(await message(http, auth, prompt), "preview")
+                    assert not (await invoke(s, "view_cart"))["items"]
+                    await message(http, auth, "start over")
+                db.profile(uid, {"allergens": ["peanut"]})
+                assert event(await message(http, auth, "My usual"), "message")["decision"] == "unavailable"
+                assert not (await invoke(s, "view_cart"))["items"]
+                db.profile(uid, {"allergens": [], "budget": 199})
+                assert not event(await message(http, auth, "My usual"), "preview")
+                db.profile(uid, {"budget": 500})
+                await message(http, auth, "Something nice, no dairy")
+                assert not event(await message(http, auth, "My usual"), "preview")
+                await message(http, auth, "start over")
+                before = await invoke(s, "add_to_cart", {"dish_id": "D1354"})
+                assert event(await message(http, auth, "My usual"), "message")["decision"] == "clarify"
+                assert await invoke(s, "view_cart") == before
+    asyncio.run(scenario())
+
+
+def test_usual_breaks_ties_by_recency_and_rechecks_availability(db):
+    now = [1_800_000_000]
+    db.now = lambda: now[0]
+
+    async def scenario():
+        async with client(db) as (http, transport):
+            auth = await token(http)
+            async with connect(ORIGIN + "/mcp", auth, transport=transport) as s:
+                await previous_order(s, ("D0005", 1))
+                now[0] += 1
+                await previous_order(s, ("D0001", 1))
+                now[0] += 90
+                shown = await message(http, auth, "What is my usual?")
+                assert "Mysore Masala Dosa" in event(shown, "message")["text"]
+                db.profile(db.user(auth)["id"], {"diet": "jain"})
+                assert not event(await message(http, auth, "Order my usual"), "preview")
+                db.profile(db.user(auth)["id"], {"diet": "veg"})
+                with db.transaction(write=True) as tx:
+                    tx.execute("UPDATE restaurants SET data=json_set(data,'$.is_open',0) WHERE id='R001'")
+                assert not event(await message(http, auth, "Order my usual"), "preview")
+                assert not (await invoke(s, "view_cart"))["items"]
+    asyncio.run(scenario())
+
+
+def test_repeat_cart_is_owned_atomic_and_still_needs_two_approvals(db):
+    now = [1_800_000_000]
+    db.now = lambda: now[0]
+
+    async def scenario():
+        async with client(db) as (http, transport):
+            a, b = await token(http, budget=3000), await token(http, budget=3000)
+            async with connect(ORIGIN + "/mcp", a, transport=transport) as s, connect(
+                ORIGIN + "/mcp", b, transport=transport
+            ) as other:
+                order = await previous_order(s, ("D1354", 20), ("D1367", 1))
+                args = {"action": "repeat", "repeat_order_id": order["order_id"], "dish_id": "D1354",
+                        "quantity": 20, "expected_revision": (await invoke(s, "view_cart"))["revision"]}
+                await error(s, "add_to_cart", args, "NOT_DELIVERED")
+                now[0] += 90
+                await error(other, "add_to_cart", dict(args, expected_revision=0), "NOT_FOUND")
+                await error(s, "add_to_cart", dict(args, expected_revision=0), "CART_CHANGED")
+                await error(s, "add_to_cart", dict(args, constraints={"exclude_allergens": ["peanut"]}), "ALLERGEN_CONFLICT")
+                assert not (await invoke(s, "view_cart"))["items"]
+                first = event(await message(http, a, "Preview my usual"), "preview")["preview"]
+                assert first["requires_reconfirmation"]
+                second = await message(http, a, "yes", ref=first["preview_ref"])
+                assert not event(second, "order")
+                last = await message(http, a, "yes", ref=event(second, "preview")["preview"]["preview_ref"])
+                assert event(last, "order")["order"]["total"] == 2100
+    asyncio.run(scenario())
+
+
+def test_hinglish_limits_quantity_and_separate_consent(db):
+    async def scenario():
+        async with client(db) as (http, _):
+            a = await token(http)
+            result = await message(http, a, "₹300 ke andar kuch teekha veg, moongfali nahi, 30 minute mein")
+            preview = event(result, "preview")["preview"]
+            cart = preview["cart"]
+            assert cart["total"] < 300 and cart["eta_minutes"] <= 30
+            assert all(i["veg_type"] == "veg" and i["spice_level"] >= 4 and "peanut" not in i["allergens"]
+                       for i in cart["items"])
+            assert not event(await message(http, a, "haan"), "order")
+            assert event(await message(http, a, "haan", ref=preview["preview_ref"]), "order")
+            b = await token(http, budget=700)
+            two = await message(http, b, "do dosas ₹600 ke andar")
+            quote = event(two, "preview")["preview"]
+            assert quote["cart"]["items"][0]["quantity"] == 2
+            assert event(await message(http, b, "nahi", ref=quote["preview_ref"]), "message")["decision"] == "declined"
+    asyncio.run(scenario())

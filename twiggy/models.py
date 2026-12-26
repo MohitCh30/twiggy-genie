@@ -14,7 +14,7 @@ ALLERGY_ALIASES = {
 }
 Diet = Literal["veg", "jain", "eggetarian", "nonveg"]
 DishType = Literal["veg", "egg", "nonveg"]
-CartAction = Literal["add", "set", "remove", "replace", "clear"]
+CartAction = Literal["add", "set", "remove", "replace", "clear", "repeat"]
 Quantity = Annotated[StrictInt, Field(ge=1, le=100)]
 Budget = Annotated[StrictInt, Field(ge=1, le=100000)]
 TotalCap = Annotated[StrictInt, Field(ge=0, le=100000)]
@@ -194,13 +194,16 @@ class Edit(Model):
     quantity: Quantity = 1
     action: CartAction = "add"
     replace_dish_id: DishID | None = None
+    repeat_order_id: OrderID | None = None
     constraints: Exclusions | None = None
     expected_revision: int | None = Field(None, ge=0)
 
     @model_validator(mode="after")
-    def replacement(self):
-        if self.action == "clear" and self.expected_revision is None:
-            raise ValueError("Clearing the cart requires its current revision.")
+    def check_action(self):
+        if self.action in {"clear", "repeat"} and self.expected_revision is None:
+            raise ValueError("This cart action requires its current revision.")
+        if (self.action == "repeat") != (self.repeat_order_id is not None):
+            raise ValueError("Specify repeat_order_id only when repeating a delivery.")
         if (self.action == "replace") != (self.replace_dish_id is not None):
             raise ValueError("Specify replace_dish_id only when replacing a line.")
         if self.replace_dish_id == self.dish_id:

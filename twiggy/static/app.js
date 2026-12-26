@@ -135,6 +135,7 @@ function showOrder(order, announce = false) {
   const previous = node.dataset.status;
   const status = order.status.replaceAll("_", " ").toLowerCase();
   node.dataset.status = order.status;
+  if (order.status === "DELIVERED") byId("usual").hidden = false;
   node.replaceChildren(element("strong", order.restaurant_name + " · " + status),
     element("small", "Order " + id));
   if (["PLACED", "ACCEPTED"].includes(order.status)) {

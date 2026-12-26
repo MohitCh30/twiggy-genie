@@ -61,6 +61,8 @@ MESSAGES = {
     "INVALID_CONFIRMATION": "This confirmation is missing, expired or already used. Request a fresh preview.",
     "RECONFIRM_REQUIRED": "Orders above ₹2,000 require a second preview and approval.",
     "EMPTY_CART": "Add a dish before requesting a preview.",
+    "NOT_DELIVERED": "Only delivered orders can be repeated.",
+    "CART_NOT_EMPTY": "Review or empty your cart before repeating a delivery.",
     "QUANTITY_LIMIT": "The maximum quantity per dish is 100.",
 }
 
@@ -241,7 +243,14 @@ class Commerce:
                 existing = edit.replace_dish_id if edit.action == "replace" else key
                 if existing not in lines:
                     raise Problem("NOT_FOUND", "That item is not in the cart.", 404)
-            if edit.action == "clear":
+            if edit.action == "repeat":
+                require(not lines, "CART_NOT_EMPTY")
+                previous = self.order(tx, uid, edit.repeat_order_id, self.db.now())
+                require(previous.status == "DELIVERED", "NOT_DELIVERED")
+                first = previous.items[0]
+                require((key, edit.quantity) == (first.dish_id, first.quantity), "CART_CHANGED")
+                lines = {item.dish_id: item.quantity for item in previous.items}
+            elif edit.action == "clear":
                 lines.clear()
                 tx.execute("UPDATE chats SET draft=NULL, pending=NULL, shown_at=NULL WHERE user_id=?", (uid,))
             elif edit.action == "remove":

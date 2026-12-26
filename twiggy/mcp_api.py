@@ -109,14 +109,16 @@ def build_mcp(commerce, hosts, origin):
     async def add_to_cart(
         dish_id: DishID, quantity: Quantity = 1, action: CartAction = "add",
         replace_dish_id: DishID | None = None, constraints: Exclusions | None = None,
-        expected_revision: int | None = None,
+        expected_revision: int | None = None, repeat_order_id: OrderID | None = None,
     ) -> Cart:
         """Add a dish by ID, e.g. D0001. Actions set and remove target an existing line.
         Only on explicit request, clear empties the cart with an existing dish_id and expected_revision.
+        repeat restores a delivered basket into an empty cart at current prices. Supply repeat_order_id,
+        expected_revision and the first delivered line's dish_id and quantity.
         Supply request-specific limits in constraints, e.g. {"max_total": 300, "exclude_allergens": ["peanut"]}.
         replace uses replace_dish_id as the old dish and preserves its quantity. No order is placed."""
         edit = Edit(dish_id=dish_id, quantity=quantity, action=action, replace_dish_id=replace_dish_id,
-                    constraints=constraints, expected_revision=expected_revision)
+                    constraints=constraints, expected_revision=expected_revision, repeat_order_id=repeat_order_id)
         return await call(commerce.edit, edit)
 
     @mcp.tool()

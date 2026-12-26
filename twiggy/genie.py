@@ -2,6 +2,7 @@ import asyncio
 import json
 import re
 import secrets
+from collections import Counter
 from contextlib import asynccontextmanager
 from typing import Annotated
 
@@ -11,12 +12,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field
 from starlette.concurrency import run_in_threadpool
 
+from .commerce import STAGES, lowest
 from .db import Problem, digest, encode
 from .language import (
     APPROVALS, BUDGET_REPLY, DECLINES, Interpreter, Plan, ingredient_list, local_plan, merge_limits, normalize, order_reference,
 )
 from .mcp_api import connect, invoke
-from .models import DishID, Exclusions, Filters, Model, OrderID, RestaurantID
+from .models import DishID, Exclusions, Filters, Model, OrderID, Quote, RestaurantID
 
 TOOL_LABELS = {
     "view_cart": "Read your cart", "search_restaurants": "Find matching dishes",
@@ -122,6 +124,25 @@ class Genie:
         with self.db.transaction() as tx:
             rows = tx.execute("SELECT id FROM orders WHERE user_id=? ORDER BY placed_at DESC LIMIT 2", (uid,)).fetchall()
             return rows[0]["id"] if rows and (multiple_ok or len(rows) == 1) else None
+
+    def usual_basket(self, uid, city, restaurant):
+        with self.db.transaction() as tx:
+            rows = tx.execute(
+                """SELECT id,quote FROM orders WHERE user_id=? AND cancelled_at IS NULL AND placed_at<=?
+                   ORDER BY placed_at DESC,rowid DESC LIMIT 20""", (uid, self.db.now() - STAGES[-1][0])
+            )
+            counts = Counter()
+            latest = {}
+            for row in rows:
+                quote = Quote.model_validate_json(row["quote"])
+                cart = quote.cart
+                if quote.delivery.city != city or (restaurant and normalize(cart.restaurant_name) != restaurant):
+                    continue
+                # Quotes have a stable dish ID order. The first occurrence wins frequency ties.
+                key = tuple((item.dish_id, item.quantity) for item in cart.items)
+                counts[key] += 1
+                latest.setdefault(key, (row["id"], cart))
+            return latest[max(counts, key=counts.get)] if counts else None
 
     @asynccontextmanager
     async def tools(self, token):
@@ -303,7 +324,40 @@ class Genie:
         filters = plan.filters.model_dump(exclude_defaults=True)
         constraints = ordering_draft.filters.model_dump(include=set(Exclusions.model_fields), exclude_defaults=True)
         edit = {"constraints": constraints, "expected_revision": cart["revision"]}
-        if option:
+        if plan.intent in {"usual", "show_usual"}:
+            if cart["items"]:
+                yield event("message", text="Your cart already has items. Would you like to review it or say “empty cart”?",
+                            decision="clarify")
+                return
+            remembered = await run_in_threadpool(self.usual_basket, uid, profile.city, plan.restaurant)
+            if not remembered:
+                yield event("message", text="I couldn’t find a matching delivery here. What would you like to order?",
+                            decision="clarify")
+                return
+            source_id, previous = remembered
+            yield event("tool", name="get_menu", phase="start", label="Check your usual against today’s menu")
+            menu = await invoke(session, "get_menu", {"restaurant_id": previous.restaurant_id, "filters": filters})
+            yield event("tool", name="get_menu", phase="done", label="Checked today’s menu")
+            dishes = {d["dish_id"]: d for d in menu["dishes"]}
+            available = menu["is_open"] and all(
+                dishes.get(i.dish_id, {}).get("name") == i.name for i in previous.items
+            )
+            cap = lowest(profile.budget, plan.filters.max_total)
+            total = sum(dishes[i.dish_id]["price"] * i.quantity for i in previous.items) if available else 0
+            if not available or (cap is not None and total > cap):
+                await run_in_threadpool(self.save_draft, uid, ordering_draft)
+                yield event("message", text="Your usual doesn’t fit today’s menu or limits. What else would you like?",
+                            decision="unavailable")
+                return
+            if plan.intent == "show_usual":
+                items = ", ".join(f"{i.quantity} × {i.name}" for i in previous.items)
+                scope = f" from {menu['name']}" if plan.restaurant else ""
+                yield event("message", text=f"Your usual from {menu['name']} is {items}. Today’s total is ₹{total:,}. "
+                            f"Say “order my usual{scope}” for a preview.", decision="browse")
+                return
+            first = previous.items[0]
+            edit.update(action="repeat", repeat_order_id=source_id, dish_id=first.dish_id, quantity=first.quantity)
+        elif option:
             yield event("tool", name="get_menu", phase="start", label=TOOL_LABELS["get_menu"])
             try:
                 menu = await invoke(session, "get_menu", {"restaurant_id": option.restaurant_id, "filters": filters})
