@@ -1,5 +1,6 @@
 """Interpret requests. Commerce never trusts an interpretation as authority."""
 
+import asyncio
 import json
 import os
 import re
@@ -56,6 +57,7 @@ PROVIDERS = {
     "openrouter": ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
     "groq": ("Groq", "https://api.groq.com/openai/v1/chat/completions", "GROQ_API_KEY"),
     "nvidia": ("NVIDIA", "https://integrate.api.nvidia.com/v1/chat/completions", "NVIDIA_API_KEY"),
+    "gemini": ("Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY"),
 }
 
 
@@ -305,14 +307,21 @@ def provider_error(provider, status):
 
 
 class Interpreter:
-    def __init__(self, *, key=None, model=None):
-        self.provider = os.getenv("TWIGGY_PROVIDER", "openrouter").strip().lower() or "openrouter"
+    def __init__(self, *, key=None, model=None, provider=None):
+        self.provider = (provider or os.getenv("TWIGGY_PROVIDER", "openrouter")).strip().lower() or "openrouter"
         if self.provider not in PROVIDERS:
             raise ValueError("TWIGGY_PROVIDER must be one of " + ", ".join(PROVIDERS) + ".")
         self.name, self.url, self.key_variable = PROVIDERS[self.provider]
         self.key = key if key is not None else os.getenv(self.key_variable)
         self.model = model or os.getenv("TWIGGY_MODEL")
         self.enabled = bool(self.key and self.model)
+        self.fallback = None
+        if self.enabled and self.provider == "groq":
+            backup_model = os.getenv("TWIGGY_GEMINI_FALLBACK_MODEL", "").strip()
+            if backup_model:
+                backup = Interpreter(provider="gemini", model=backup_model)
+                if backup.enabled:
+                    self.fallback = backup
 
     def uses_provider(self, plan):
         return self.enabled and not plan.unsafe_unknown and plan.intent in {"order", "clarify"}
@@ -325,6 +334,27 @@ class Interpreter:
             )
             return local, {"model": "local", "cost": 0, "provider_called": False,
                            "valid_tool_call": False, "plan_source": "local", "reason": reason}
+        try:
+            plan, usage = await self._provider_plan(text, profile, cart, local)
+        except Problem as exc:
+            if self.fallback is None or exc.code in {
+                "GROQ_HTTP_401", "GROQ_HTTP_402", "GROQ_HTTP_403", "GROQ_HTTP_404",
+            }:
+                raise
+            plan, usage = local, self._failed_attempt(exc.code)
+        if self.fallback is None or usage["plan_source"] == "provider" or usage.get("reason") == "needs_clarification":
+            return plan, usage
+        try:
+            backup_plan, backup_usage = await self.fallback._provider_plan(text, profile, cart, local)
+        except Problem as exc:
+            backup_plan, backup_usage = local, self.fallback._failed_attempt(exc.code)
+        return backup_plan, {**backup_usage, "prior_attempts": [usage]}
+
+    def _failed_attempt(self, reason):
+        return {"model": self.model, "cost": None, "provider_called": True,
+                "valid_tool_call": False, "plan_source": "local", "reason": reason}
+
+    async def _provider_plan(self, text, profile, cart, local):
         compact_cart = [{"name": row["name"], "quantity": row["quantity"]} for row in cart["items"]]
         request_body = {
             "model": self.model, "temperature": 0,
@@ -359,25 +389,26 @@ class Interpreter:
                 top_p=0.95,
                 chat_template_kwargs={"enable_thinking": True, "force_nonempty_content": True},
             )
+        elif self.provider == "gemini":
+            request_body["max_tokens"] = 1024
         else:
             request_body["max_tokens"] = 500
         code = self.provider.upper()
         try:
-            async with httpx.AsyncClient(timeout=15) as client:
+            async with asyncio.timeout(15), httpx.AsyncClient(timeout=15) as client:
                 response = await client.post(
                     self.url,
                     headers={"Authorization": f"Bearer {self.key}"},
                     json=request_body,
                 )
-        except httpx.TimeoutException:
+        except (TimeoutError, httpx.TimeoutException):
             raise Problem(f"{code}_TIMEOUT", f"{self.name} did not respond within 15 seconds.", 502) from None
         except httpx.RequestError:
             raise Problem(f"{code}_CONNECTION", f"Unable to connect to {self.name}. Check outbound network access.",
                           502) from None
         if self.provider == "groq" and response.status_code == 400:
             # Groq can reject a generated tool call before returning any usable arguments.
-            return local, {"model": self.model, "cost": None, "provider_called": True,
-                           "valid_tool_call": False, "plan_source": "local", "reason": "GROQ_HTTP_400"}
+            return local, self._failed_attempt("GROQ_HTTP_400")
         if not response.is_success:
             raise provider_error(self.provider, response.status_code)
         try:

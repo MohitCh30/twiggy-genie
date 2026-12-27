@@ -864,13 +864,14 @@ def test_provider_fallback_keeps_usage_and_records_local_plan(db, monkeypatch, c
     ("openrouter", "https://openrouter.ai/api/v1/chat/completions", "scripted"),
     ("groq", "https://api.groq.com/openai/v1/chat/completions", "openai/gpt-oss-20b"),
     ("nvidia", "https://integrate.api.nvidia.com/v1/chat/completions", "nvidia/nemotron-3-ultra-550b-a55b"),
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-3.5-flash-lite"),
 ])
 def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypatch, provider, provider_url, model):
     original = httpx.AsyncClient.post
     calls = []
     monkeypatch.setenv("TWIGGY_PROVIDER", provider)
     monkeypatch.setenv("TWIGGY_MODEL", model)
-    keys = {name: uuid.uuid4().hex for name in ("openrouter", "groq", "nvidia")}
+    keys = {name: uuid.uuid4().hex for name in ("openrouter", "groq", "nvidia", "gemini")}
     for name, key in keys.items():
         monkeypatch.setenv(f"{name.upper()}_API_KEY", key)
 
@@ -892,6 +893,8 @@ def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypa
             if provider == "groq":
                 assert kwargs["json"]["reasoning_effort"] == "low"
                 assert kwargs["json"]["max_completion_tokens"] == 1024
+            if provider == "gemini":
+                assert kwargs["json"]["max_tokens"] == 1024
             calls.append(kwargs["json"])
             return httpx.Response(200, request=httpx.Request("POST", url), json={
                 "model": "scripted",
@@ -934,6 +937,7 @@ def test_scripted_provider_preserves_constraints_and_never_approves(db, monkeypa
     ("openrouter", None, False, "OPENROUTER_CONNECTION"),
     ("groq", 429, False, "GROQ_HTTP_429"),
     ("nvidia", 401, False, "NVIDIA_HTTP_401"),
+    ("gemini", 429, False, "GEMINI_HTTP_429"),
 ])
 def test_provider_failure_survives_stream_without_exposing_credentials(db, monkeypatch, provider, status, embedded, expected):
     original = httpx.AsyncClient.post
@@ -1122,6 +1126,7 @@ def test_hinglish_limits_quantity_and_separate_consent(db):
 def test_groq_400_uses_local_plan_once_before_cart_edit(db, monkeypatch):
     original = httpx.AsyncClient.post
     monkeypatch.setenv("TWIGGY_PROVIDER", "groq")
+    monkeypatch.delenv("TWIGGY_GEMINI_FALLBACK_MODEL", raising=False)
     requests = []
 
     async def provider_stub(self, url, **kwargs):
@@ -1165,5 +1170,69 @@ def test_groq_400_uses_local_plan_once_before_cart_edit(db, monkeypatch):
             refused = await message(http, other, "Peanut Chikki")
             assert event(refused, "message")["decision"] == "unavailable"
             assert not (await http.get("/api/cart", headers={"Authorization": "Bearer " + other})).json()["items"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(("primary", "backup", "expected"), [
+    (200, None, "provider"),
+    (400, 200, "provider"),
+    (429, 503, "local"),
+    (503, None, "local"),
+    (None, 200, "provider"),
+])
+def test_groq_gemini_fallback_preserves_constraints(db, monkeypatch, primary, backup, expected):
+    original = httpx.AsyncClient.post
+    monkeypatch.setenv("TWIGGY_PROVIDER", "groq")
+    monkeypatch.setenv("TWIGGY_GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-secondary-key")
+    calls = []
+
+    async def provider_stub(self, url, **kwargs):
+        if not str(url).endswith("/chat/completions"):
+            return await original(self, url, **kwargs)
+        groq = url.startswith("https://api.groq.com/")
+        provider = "groq" if groq else "gemini"
+        status = primary if groq else backup
+        request = kwargs["json"]
+        calls.append(provider)
+        assert kwargs["headers"]["Authorization"] == (
+            "Bearer test-primary-key" if groq else "Bearer test-secondary-key"
+        )
+        if status is None and groq:
+            raise httpx.ReadTimeout("private timeout details")
+        if status != 200:
+            return httpx.Response(status or 200, json={"choices": []})
+        return httpx.Response(200, json={"model": request["model"], "choices": [{"message": {"tool_calls": [
+            {"function": {"name": "interpret_request", "arguments": '{"intent":"order","filters":{"max_total":900}}'}},
+        ]}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", provider_stub)
+
+    async def scenario():
+        async with client(db, Interpreter(key="test-primary-key", model="openai/gpt-oss-120b")) as (http, _):
+            auth = await token(http, diet="nonveg", budget=1000)
+            events = await message(http, auth, "Order something spicy under ₹300 within 30 minutes, no peanuts, I'm vegetarian")
+            usage = event(events, "usage")
+            assert usage["plan_source"] == expected
+            assert calls == (["groq"] if primary == 200 else ["groq", "gemini"])
+            assert len(usage.get("prior_attempts", [])) == len(calls) - 1
+            assert usage["model"] == ("openai/gpt-oss-120b" if primary == 200 else "gemini-3.5-flash-lite")
+            if primary != 200:
+                reason = f"GROQ_HTTP_{primary}" if primary else "GROQ_TIMEOUT"
+                assert usage["prior_attempts"][0]["reason"] == reason
+            assert "test-secondary-key" not in json.dumps(events)
+            cart = event(events, "preview")["preview"]["cart"]
+            assert cart["total"] < 300 and cart["eta_minutes"] <= 30
+            assert [(line["veg_type"], line["quantity"]) for line in cart["items"]] == [("veg", 1)]
+            assert cart["constraints"]["exclude_allergens"] == ["peanut"]
+            assert not event(events, "order")
+            assert [e["name"] for e in events if e["type"] == "tool" and e["phase"] == "start"].count("add_to_cart") == 1
+            preview = event(events, "preview")["preview"]
+            plan_calls = calls.copy()
+            assert event(await message(http, auth, "yes", ref=preview["preview_ref"]), "order")
+            other = await token(http)
+            assert event(await message(http, other, "Order dosa, no sesame"), "message")["decision"] == "clarify"
+            assert calls == plan_calls
 
     asyncio.run(scenario())

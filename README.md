@@ -40,9 +40,10 @@ Copy [.env.example](.env.example) and fill values locally or in the deployment's
 | `TWIGGY_MCP_URL` | Trusted internal MCP URL used by Genie. Default `http://127.0.0.1:8000/mcp`. |
 | `TWIGGY_DB` | Database path on private persistent storage. |
 | `TWIGGY_DATASET` | Optional path to the extracted dataset folder or ZIP for seeding and evals. |
-| `TWIGGY_PROVIDER` | `openrouter` by default. Choose `groq` or `nvidia` to switch providers. |
-| `OPENROUTER_API_KEY`, `GROQ_API_KEY` or `NVIDIA_API_KEY` | Server-side credential for the selected provider. |
+| `TWIGGY_PROVIDER` | `openrouter` by default. Also supports `groq`, `nvidia` and `gemini`. |
+| `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY` or `GEMINI_API_KEY` | Server-side credential for a configured provider. |
 | `TWIGGY_MODEL` | Tool-capable model ID for the selected provider. Without a key and model, Genie uses the built-in interpreter. |
+| `TWIGGY_GEMINI_FALLBACK_MODEL` | Optional Gemini model to try if Groq fails to produce a usable plan. Requires `TWIGGY_PROVIDER=groq` and `GEMINI_API_KEY`. |
 | `TWIGGY_EVAL_CHAT` | Set to `1` for a controlled remote Genie eval. Default is off. The required public token route always works. |
 
 ## MCP client walkthrough
@@ -96,12 +97,17 @@ For a provider run, set the selected provider's key and `TWIGGY_MODEL`.
 | --- | --- | --- | --- |
 | Groq | `groq` | `openai/gpt-oss-20b` | `GROQ_API_KEY` |
 | NVIDIA hosted NIM | `nvidia` | `nvidia/nemotron-3-ultra-550b-a55b` | `NVIDIA_API_KEY` |
+| Google Gemini | `gemini` | `gemini-3.5-flash-lite` | `GEMINI_API_KEY` |
 
 Start with `--provider --ids 1`. Expand after that case passes, in batches that fit your provider's request and token limits. The runner uses the real Genie turn handler and official MCP transport. It can also target an HTTP deployment using `--url` with `TWIGGY_EVAL_CHAT=1`. Use synthetic prompts and profiles on NVIDIA's hosted prototype. [NVIDIA model and prototype terms](https://build.nvidia.com/nvidia/nemotron-3-ultra-550b-a55b)
 
 The CLI prints the summary and, when `--output` is set, the path to the detailed JSON report. A live report distinguishes provider calls, valid tool replies and selected provider plans. Cost coverage counts provider requests. A connection or quota failure leaves the attempted cases in the report and lists the remaining IDs. Local evals use a temporary database, so their carts and orders stay separate from the website.
 
 If a provider fails, the CLI reports the connection error or upstream status without displaying API keys or raw provider messages.
+
+### Optional Groq fallback
+
+Keep the existing Groq model and credentials. Set `TWIGGY_GEMINI_FALLBACK_MODEL=gemini-3.5-flash-lite` and supply `GEMINI_API_KEY` to enable one Gemini attempt after a Groq timeout, quota or service error, or unusable tool reply. If Gemini fails, Genie uses its built-in interpreter. Each provider attempt has a 15-second deadline. Groq credential, billing and model-configuration errors still surface directly. Both attempts happen during planning, before any cart mutation. Each provider receives the same request text, diet, allergen list and minimal cart context. Unset the fallback model when benchmarking a single provider.
 
 | Run | Strict success | Violations | Mean tool calls | Mean / p95 latency | Out-of-pocket cost |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -5,7 +5,7 @@ Twiggy runs as a single FastAPI application. It serves the Genie web UI, the com
 ```mermaid
 flowchart LR
     B[Browser] -->|Same-site cookie| G[Genie chat and SSE]
-    G -->|Optional structured interpretation| L[OpenRouter, Groq, or NVIDIA]
+    G -->|Optional structured interpretation| L[OpenRouter, Groq, NVIDIA, or Gemini]
     G -->|HTTP bearer| M["MCP /mcp"]
     E[External MCP client] -->|HTTP bearer| M
     B -->|Profile and account| A[Account API]
@@ -68,7 +68,7 @@ Order state is a function of the persisted placement time. At 15, 30, 60 and 90 
 ## Genie decisions
 
 1. Handle approve, decline and recognized edits in code. Replayed turns and overlapping turns cannot mutate twice. An affirmative with an edit goes down the edit path.
-2. Convert text to a proposed intent and bounded filters. The built-in interpreter handles the demo without credentials. If configured, the selected OpenRouter, Groq, or NVIDIA model makes one structured interpretation call for broader language. Deterministically extracted restrictions survive the model's response. For open-ended orders, catalogue ranking selects the dish and venue within the user's limits.
+2. Convert text to a proposed intent and bounded filters. The built-in interpreter handles the demo without credentials. If configured, the selected OpenRouter, Groq, NVIDIA or Gemini model makes a structured interpretation call for broader language. An optional Gemini backup can make one more planning call after Groq fails. Deterministically extracted restrictions survive either response. For open-ended orders, catalogue ranking selects the dish and venue within the user's limits.
 3. Extract each allergy clause, merge known exclusions by union and keep the tightest price and time limits across turns. “Under” is strict and “max” is inclusive. Ask one question before a write if an ingredient, spending limit, quantity or target is unclear. A quantity can precede the dish name.
    Browse displays up to three catalogue results without editing the cart. For “the first one”, Genie checks the stored cart revision and looks up the displayed dish ID, venue, name and price again under current restrictions. A stale choice prompts clarification. Only the server stores catalogue references in the draft.
 4. For a clear order, find a match, update the cart and display the preview with price and ETA. A quantity edit or atomic same-restaurant replacement gets a fresh preview. Stream tool events and structured results from MCP through chat.
@@ -93,7 +93,7 @@ Genie reads at most 20 of the signed-in user's latest delivered orders, filters 
 
 ### Limits and next steps
 
-- **Interpretation.** Code handles exact cart operations and consent. The optional model proposes one plan from the latest message and limited cart context. Unfamiliar phrasing and requests combining several edits may need another turn. Provider timeouts or rate limits can end that turn. Test recovery on interpretation alone to avoid resending a mutation.
+- **Interpretation.** Code handles exact cart operations and consent. The optional model proposes a plan from the latest message and limited cart context. Unfamiliar phrasing and requests combining several edits may need another turn. The optional Groq fallback runs only during planning, with up to two provider calls in a turn. Cart edits, previews and checkout run through the same commerce tools after a plan is selected.
 - **Durability.** The free deployment can lose history, including remembered meals. Durable storage with tested restores is the first production requirement. Multiple replicas also need coordinated writes and rate limits. The current single instance has no demonstrated load or failover capacity.
 - **Group ordering.** Sharing a bearer would grant access to private data and checkout. A feasible design gives guests expiring, revocable invites to contribute items in a separate draft. Only the owner can accept contributions, preview or place the order. Apply guest and owner restrictions, one restaurant and the shared budget, and invalidate consent on every edit. This needs separate membership, isolation and concurrent-edit tests.
 

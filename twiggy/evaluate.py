@@ -22,7 +22,7 @@ import httpx
 
 from .app import create_app
 from .db import DATASET_HASH, DATASET_URL, Database, read_dataset
-from .language import Interpreter
+from .language import PROVIDERS, Interpreter
 
 
 def decode_events(response):
@@ -255,6 +255,7 @@ async def run(args):
         raise SystemExit("No sample IDs selected.")
     rows = []
     stopped = None
+    provider_prefixes = tuple(name.upper() + "_" for name in PROVIDERS)
     async with eval_client(args.url, restaurants, dishes, require_provider=args.provider,
                            local=not args.provider) as client:
         source = {dish["id"]: dish for dish in json.loads(dishes)}
@@ -296,10 +297,15 @@ async def run(args):
                 events.extend(turn_events)
                 observations.append(await snapshot())
             rules = rubric(sample, events, observations[-1]["orders"], source, venues, observations)
-            usage = [{key: value for key, value in e.items() if key != "type"} for e in events if e["type"] == "usage"]
+            usage = []
+            for entry in events:
+                if entry["type"] == "usage":
+                    current = {key: value for key, value in entry.items() if key != "type"}
+                    usage.extend(current.pop("prior_attempts", []))
+                    usage.append(current)
             provider_plan = any(u.get("valid_tool_call") and u.get("plan_source") == "provider" for u in usage)
             blocked = rules["tool_error"] or ""
-            provider_error = blocked.startswith(("GROQ_", "NVIDIA_", "OPENROUTER_"))
+            provider_error = blocked.startswith(provider_prefixes)
             rows.append({
                 "id": sample["id"], "latency_ms": round(elapsed * 1000, 1),
                 "tool_calls": sum(e["type"] == "tool" and e["phase"] == "start" for e in events),
@@ -308,9 +314,11 @@ async def run(args):
             outcome = rules["tool_error"] or ("passed" if rules["passed"] else "failed expectations")
             print(f"{progress} {outcome} ({elapsed:.2f}s)", file=sys.stderr, flush=True)
             if args.provider and (blocked.endswith(("_HTTP_401", "_HTTP_402", "_HTTP_403", "_HTTP_429", "_CONNECTION"))
-                                  or blocked == "RATE_LIMITED"):
+                                  or blocked in {"RATE_LIMITED", "GEMINI_HTTP_400", "GEMINI_HTTP_404"}):
                 stopped = blocked
                 break
+            if args.case_interval and index < len(cases):
+                await asyncio.sleep(args.case_interval)
     latencies = sorted(row["latency_ms"] for row in rows)
     usage = [u for row in rows for u in row["usage"]]
     metered = [u for u in usage if u.get("provider_called")]
@@ -367,10 +375,13 @@ def main():
                         help=f"Extracted v1 folder or local ZIP. With no path, downloads {DATASET_URL}")
     parser.add_argument("--limit", type=int, default=25)
     parser.add_argument("--ids", type=int, nargs="+")
+    parser.add_argument("--case-interval", type=int, default=0, help="Wait this many seconds between cases.")
     parser.add_argument("--provider", action="store_true", help="Require live provider usage.")
     parser.add_argument("--url", help="Use a deployment with TWIGGY_EVAL_CHAT enabled.")
     parser.add_argument("--output", help="Save sanitized per-case JSON.")
     args = parser.parse_args()
+    if args.case_interval < 0:
+        parser.error("--case-interval must be nonnegative")
     logging.getLogger("mcp").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     asyncio.run(run(args))
