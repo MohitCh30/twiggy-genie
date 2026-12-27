@@ -430,6 +430,10 @@ def test_language_limits():
 
 
 @pytest.mark.parametrize("text", [
+    "Order peanut chikki, I cannot eat peanuts",
+    "Order Kadai Paneer, exclude dairy",
+    "Order Kadai Paneer, dairy makes me sick",
+    "I cannot have milk, order Kadai Paneer",
     "Order peanut chikki, no dairy, under ₹300, no peanuts",
     "Order Kadai Paneer, no peanuts, I'm vegetarian and allergic to dairy",
     "Order peanut chikki, no eggs, please avoid peanuts",
@@ -462,6 +466,10 @@ def test_chat_leaves_cart_empty_when_requested_order_cannot_be_filled(db, text):
     ("No soy, under ₹300, no milk or groundnuts", ["dairy", "peanut", "soy"]),
     ("Avoid dairy, please get something gluten-free", ["dairy", "gluten"]),
     ("Order chikki, peanut allergy", ["peanut"]),
+    ("Order dosa, I can’t tolerate milk or soy", ["dairy", "soy"]),
+    ("Order dosa, do not include groundnuts and eggs", ["egg", "peanut"]),
+    ("Order dosa, excluding dairy, no soy", ["dairy", "soy"]),
+    ("Order dosa, milk and peanuts make me ill", ["dairy", "peanut"]),
     ("Order paneer, no peanuts and dairy-free", ["dairy", "peanut"]),
     ("Order chikki, peanut and dairy free", ["dairy", "peanut"]),
     ("Order chikki, peanut, dairy and egg-free", ["dairy", "egg", "peanut"]),
@@ -474,6 +482,8 @@ def test_independent_exclusion_clauses(text, expected):
 
 def test_unknown_allergy_and_ambiguous_prices_require_clarification():
     assert local_plan("Order dosa, no dairy, under 300, no sesame").awaiting_allergen
+    assert local_plan("Order dosa, sesame makes me sick").awaiting_allergen
+    assert local_plan("Order dosa, I cannot eat sesame").awaiting_allergen
     assert local_plan("Order dosa, ₹150-ish").intent == "clarify"
     assert local_plan("Order dosa, I can only spend a hundred rupees").intent == "clarify"
     assert local_plan("Order two dosas, ₹550 max, under ₹500").filters.max_total == 499
@@ -524,6 +534,18 @@ def test_browse_exact_option_rejects_changed_cart_and_missing_choice(db):
 def test_ambiguous_limits_cannot_be_overridden_by_a_model(phrase):
     plan = local_plan(phrase)
     assert plan.intent == "clarify" and plan.unsafe_unknown
+
+
+def test_spoken_intolerance_survives_a_followup(db):
+    async def scenario():
+        async with client(db) as (http, _):
+            auth = await token(http)
+            ask = await message(http, auth, "Something nice, I can't have milk")
+            assert event(ask, "message")["decision"] == "clarify"
+            result = await message(http, auth, "Kadai Paneer")
+            assert not event(result, "preview")
+            assert (await http.get("/api/cart", headers={"Authorization": "Bearer " + auth})).json()["items"] == []
+    asyncio.run(scenario())
 
 
 def test_price_limits_survive_followups_and_edits(db):

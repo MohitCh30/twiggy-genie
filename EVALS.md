@@ -2,11 +2,17 @@
 
 The [README](README.md#tests-and-evals) reports the 40-case built-in benchmark separately from the Groq and NVIDIA runs. Both modes use the same catalogue and sample IDs.
 
+## Final language checks · 27 December 2026
+
+A separate set of 12 requests exposed four conflicting cart additions on `59654c4`. “I cannot eat peanuts”, “exclude dairy”, “dairy makes me sick” and “I cannot have milk” all lost their exclusions. No orders were placed. The interpreter now recognizes these forms, keeps the restrictions across clarification and asks when it cannot identify an ingredient. The same 12 checks produced zero conflicting additions after the change. This is targeted evidence, not an assurance about arbitrary phrasing or kitchen cross-contact.
+
+The expanded regression suite passed all 93 tests. The built-in interpreter repeated all 40 benchmark outcomes with 34 strict passes, zero observed violations and 3.55 mean calls. The patch run measured 212.3 ms mean, 353.5 ms p95 and USD 0 cost. These 12 extra requests stay outside the 40-case denominator.
+
 ## Preference memory regression run · 27 December 2026
 
 Clean checkout `1720c09` passed 84 tests. The 40 local sample IDs retained the same six strict misses, 34 passes, five allergen blocks and zero observed violations. Mean MCP calls were 3.55, mean latency 213.1 ms, p95 350.7 ms and provider cost USD 0. History and Hinglish tests run separately. They cover full baskets, frequency and tie-breaking, closed restaurants, changed prices and profile limits, cancellations, user isolation, restart, atomic rejection, double consent and the “haan” and “nahi” paths.
 
-The December 27 NVIDIA smoke attempts on `2e9c0f5` failed before a valid plan. One returned HTTP 404 in 699.5 ms. The next timed out in 15,182.7 ms. Both stopped before a larger run.
+The December 27 NVIDIA smoke attempts failed before a valid plan. On `2e9c0f5`, one returned HTTP 404 in 699.5 ms and the next timed out in 15,182.7 ms. A later attempt on `c2e86e3` timed out in 15,362.3 ms. Each stopped before a larger run.
 
 ## Earlier verified run · 27 December 2026
 

@@ -38,8 +38,12 @@ MONEY_HINT = re.compile(r"₹|\b(?:budget|spend|rs|inr|rupees?|under|below|less 
 BUDGET_REPLY = re.compile(rf"{CURRENCY}?\s*{AMOUNT}(?:\s+rupees?)?")
 ETA = re.compile(r"\b(?:(?:(?:that|which)\s+)?(?:arriv(?:es?|ing)|deliver(?:ed|y)?)\s+)?(?:(?:under|within|in|at most|up to|less than)\s+)?"
                  r"(\d+)\s*(?:minutes?|mins?|min)\b(?:\s+max\b)?")
-ALLERGY_CLAUSE = re.compile(r"\b(?:no|without|except|avoid|allergic to|allergy to|allergies to)\s+")
-ALLERGY_SUFFIX = re.compile(rf"\b({ALLERGY_WORDS})(?:[- ]free\b| allerg(?:y|ies)\b| nahi\b)")
+ALLERGY_CLAUSE = re.compile(
+    r"\b(?:no|without|except|avoid|exclude|excluding|leave out|allergic to|allergy to|allergies to|"
+    r"(?:i )?(?:cannot|can't|can not|do not|don't) (?:eat|have|consume|tolerate|include))\s+"
+)
+REACTION = r"makes? me (?:sick|ill|unwell)"
+ALLERGY_SUFFIX = re.compile(rf"\b({ALLERGY_WORDS})(?:[- ]free| allerg(?:y|ies)| nahi| {REACTION})\b")
 NEW_CLAUSE = re.compile(r"[.;!?]|(?:^|[,\s])(?:i am|i'm|please|arrives?|deliver(?:y)?|for|that|"
                         r"and i|vegetarian|veg|jain|eggetarian|order|get me|i want|show me)\b")
 DIET_ORDER = ("jain", "veg", "eggetarian", "nonveg")
@@ -149,7 +153,7 @@ def restrictions(text):
     for match in ALLERGY_SUFFIX.finditer(rest):
         found.append(match[1])
         before = rest[:match.start()].rsplit(".", 1)[-1]
-        if "allerg" in match[0] or re.search(r"\b(?:and|or)\s*$|/\s*$", before):
+        if "allerg" in match[0] or " make" in match[0] or re.search(r"\b(?:and|or)\s*$|/\s*$", before):
             parts = re.split(r"[,/]|\b(?:and|or)\b", before)
             for part in reversed(parts[:-1]):
                 term = part.strip().replace("-", " ")
@@ -161,7 +165,7 @@ def restrictions(text):
                     break
                 elif term:
                     unknown = True
-    if re.search(r"\b(?:allerg\w*|intoleran\w*|\w+-free)\b", ALLERGY_SUFFIX.sub(" ", rest)):
+    if re.search(rf"\b(?:allerg\w*|intoleran\w*|\w+-free|{REACTION})\b", ALLERGY_SUFFIX.sub(" ", rest)):
         unknown = True
     filters["exclude_allergens"] = allergens(found)
     return filters, unknown, clean
@@ -235,8 +239,8 @@ def local_plan(message):
     if request := re.search(r"[,;.!?]\s*(?:please\s+)?(?:order|get me|i want|show me)\b", query):
         query = query[request.end():]
     query = re.sub(r"^(?:i am|i'm)\s+(?:vegetarian|veg|jain|eggetarian)\s*,\s*", "", query)
-    query = re.split(r"[,.;!?]|\b(?:without|no|avoid|for the|that arrives|whatever|which arrives|allergic to)\b",
-                     query, maxsplit=1)[0]
+    query = ALLERGY_CLAUSE.split(query, maxsplit=1)[0]
+    query = re.split(r"[,.;!?]|\b(?:for the|that arrives|whatever|which arrives)\b", query, maxsplit=1)[0]
     query = re.sub(r"\bdo you have\b", " ", query)
     for term in CUISINES:
         if re.search(rf"\b{term}\b", query):
