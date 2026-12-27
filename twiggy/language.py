@@ -374,6 +374,10 @@ class Interpreter:
         except httpx.RequestError:
             raise Problem(f"{code}_CONNECTION", f"Unable to connect to {self.name}. Check outbound network access.",
                           502) from None
+        if self.provider == "groq" and response.status_code == 400:
+            # Groq can reject a generated tool call before returning any usable arguments.
+            return local, {"model": self.model, "cost": None, "provider_called": True,
+                           "valid_tool_call": False, "plan_source": "local", "reason": "GROQ_HTTP_400"}
         if not response.is_success:
             raise provider_error(self.provider, response.status_code)
         try:

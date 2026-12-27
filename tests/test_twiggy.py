@@ -1117,3 +1117,53 @@ def test_hinglish_limits_quantity_and_separate_consent(db):
             assert quote["cart"]["items"][0]["quantity"] == 2
             assert event(await message(http, b, "nahi", ref=quote["preview_ref"]), "message")["decision"] == "declined"
     asyncio.run(scenario())
+
+
+def test_groq_400_uses_local_plan_once_before_cart_edit(db, monkeypatch):
+    original = httpx.AsyncClient.post
+    monkeypatch.setenv("TWIGGY_PROVIDER", "groq")
+    requests = []
+
+    async def provider_stub(self, url, **kwargs):
+        if str(url).endswith("/chat/completions"):
+            requests.append(kwargs["json"]["model"])
+            return httpx.Response(400, json={"error": {
+                "code": "tool_use_failed", "message": "private-upstream-details",
+                "failed_generation": "private-generated-arguments",
+            }})
+        return await original(self, url, **kwargs)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", provider_stub)
+
+    async def scenario():
+        model = "openai/gpt-oss-120b"
+        async with client(db, Interpreter(key="fixture", model=model)) as (http, _):
+            auth = await token(http, diet="nonveg", budget=1000)
+            events = await message(http, auth, "Order something spicy under ₹300 within 30 minutes, no peanuts, I'm vegetarian")
+            assert event(events, "error") is None
+            usage = event(events, "usage")
+            assert usage["provider_called"] and usage["plan_source"] == "local"
+            assert not usage["valid_tool_call"] and usage["cost"] is None
+            assert usage["reason"] == "GROQ_HTTP_400" and "private-" not in json.dumps(events)
+            assert requests == [model]
+            assert [e["name"] for e in events if e["type"] == "tool" and e["phase"] == "start"] == [
+                "view_cart", "search_restaurants", "add_to_cart", "preview_order",
+            ]
+            preview = event(events, "preview")["preview"]
+            cart = preview["cart"]
+            assert cart["total"] < 300 and cart["eta_minutes"] <= 30
+            assert cart["constraints"]["exclude_allergens"] == ["peanut"]
+            assert cart["constraints"]["max_total"] == 299
+            assert cart["constraints"]["max_eta_minutes"] == 30
+            assert all(d["veg_type"] == "veg" and d["spice_level"] >= 4 for d in cart["items"])
+            assert not (await http.get("/api/orders", headers={"Authorization": "Bearer " + auth})).json()
+            assert event(await message(http, auth, "yes", ref=preview["preview_ref"]), "order")
+            assert requests == [model]
+            other = await token(http)
+            ask = await message(http, other, "Something nice, no peanuts")
+            assert event(ask, "message")["decision"] == "clarify"
+            refused = await message(http, other, "Peanut Chikki")
+            assert event(refused, "message")["decision"] == "unavailable"
+            assert not (await http.get("/api/cart", headers={"Authorization": "Bearer " + other})).json()["items"]
+
+    asyncio.run(scenario())
